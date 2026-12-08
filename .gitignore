@@ -14,6 +14,8 @@ outputs/
 *.las
 *.copc.laz
 *.npz
+!examples/*.npz
+!examples/*.laz
 *.pt
 *.pth
 *.ckpt

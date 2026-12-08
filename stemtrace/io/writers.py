@@ -716,8 +716,9 @@ def write_qa_html(
     chm_grid: np.ndarray | None = None,
     bounds_xy: tuple[float, float, float, float] = (0.0, 0.0, 40.0, 40.0),
     cqr_used: bool = False,
+    rejected_structures: list[dict[str, Any]] | None = None,
 ) -> Path:
-    """Write a self-contained single-file dark-mode HTML QC/QA inspection report."""
+    """Write a self-contained interactive HTML QA report with tree filters and rejected structures."""
     p = Path(out_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     xmin, ymin, xmax, ymax = bounds_xy
@@ -727,14 +728,32 @@ def write_qa_html(
     heights = np.array([float(t.get('height_m', 0.0)) for t in trees], dtype=np.float64) if n_trees else np.zeros(1)
     ciws = np.array([float(t.get('posterior_height_ci95_width_m', 0.0)) for t in trees], dtype=np.float64) if n_trees else np.zeros(1)
     slopes = np.array([float(t.get('slope_deg', 0.0)) for t in trees], dtype=np.float64) if n_trees else np.zeros(1)
-    n_leaners = sum(1 for t in trees if t.get('tomography_verdict') == 'plumb_refuted_leaner')
+    n_leaners = sum(1 for t in trees if abs(float(t.get('lean_deg', 0.0))) >= 5.0)
     n_graph = sum(1 for t in trees if bool(t.get('changed_by_graph', t.get('graph_diag', {}).get('changed_by_graph', False))))
+    structures = rejected_structures or []
+    tallest = max(trees, key=lambda r: float(r.get('height_m', 0.0))) if trees else None
+    max_rejected_h = max((float(s.get('height_m', 0.0)) for s in structures), default=0.0)
+
+    if tallest is not None:
+        top = _tree_attr_dict(tallest)
+        tallest_html = f"""
+    <div class="hero-copy">
+      <div class="eyebrow">Tallest verified tree</div>
+      <div class="hero-height">{top['height_m']:.2f}<span> m</span></div>
+      <p><strong>{html.escape(top['tree_id'])}</strong> &middot; 95% interval [{top['ci95_lo_m']:.2f}, {top['ci95_hi_m']:.2f}] m</p>
+      <p>Slope {top['slope_deg']:.1f}&deg; &middot; Lean {top['lean_deg']:.1f}&deg; &middot; {html.escape(top['verdict'].replace('_', ' '))}</p>
+    </div>"""
+    else:
+        tallest_html = '<div class="hero-copy"><div class="eyebrow">Tallest verified tree</div><p>No tree passed the current filters.</p></div>'
 
     rows_html = []
     for rec in sorted(trees, key=lambda r: -float(r.get('height_m', 0.0)))[:250]:
         a = _tree_attr_dict(rec)
+        search_text = html.escape(f"{a['tree_id']} {a['verdict'].replace('_', ' ')}".lower(), quote=True)
         rows_html.append(
-            f"<tr><td>{html.escape(a['tree_id'])}</td>"
+            f'<tr data-tree-row data-height="{a["height_m"]:.4f}" data-slope="{a["slope_deg"]:.3f}" '
+            f'data-lean="{a["lean_deg"]:.3f}" data-search="{search_text}">'
+            f"<td><strong>{html.escape(a['tree_id'])}</strong></td>"
             f"<td>{a['height_m']:.2f}</td>"
             f"<td>[{a['ci95_lo_m']:.2f}, {a['ci95_hi_m']:.2f}]</td>"
             f"<td>{a['ci95_width_m']:.2f}</td>"
@@ -745,55 +764,154 @@ def write_qa_html(
             f"<td><code>{html.escape(a['verdict'])}</code></td></tr>"
         )
 
+    rejected_rows_html = []
+    for st in structures:
+        rejected_rows_html.append(
+            f"<tr><td>{html.escape(str(st.get('structure_id', '')))}</td>"
+            f"<td><strong>{html.escape(str(st.get('class_name', 'Unknown')))}</strong></td>"
+            f"<td>{float(st.get('height_m', 0.0)):.2f}</td>"
+            f"<td>{int(st.get('n_points', 0))}</td>"
+            f"<td>{float(st.get('confidence', 0.0)):.2f}</td></tr>"
+        )
+    rejection_note = (
+        f'The tallest rejected object is {max_rejected_h:.2f} m. It is excluded from the tree inventory.'
+        if structures else 'No non-tree structures passed the rejection threshold in this scan.'
+    )
+
     doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"/>
 <title>stemtrace QC Report — {html.escape(source_name)}</title>
 <style>
-  body {{ background:#0b1120; color:#e2e8f0; font-family:system-ui,-apple-system,sans-serif; margin:0; padding:24px; line-height:1.45; }}
+  :root {{ color-scheme:dark; }}
+  body {{ background:#0b1120; color:#e2e8f0; font-family:system-ui,-apple-system,sans-serif; margin:0 auto; padding:28px; line-height:1.5; max-width:1400px; }}
   h1, h2 {{ color:#f8fafc; margin-top:0; }}
+  h1 {{ font-size:clamp(25px,4vw,38px); margin-bottom:8px; }}
+  h2 {{ font-size:19px; }}
   .subtitle {{ color:#94a3b8; font-size:14px; margin-bottom:20px; }}
-  .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:22px; }}
+  .hero {{ display:flex; align-items:center; justify-content:space-between; gap:24px; background:linear-gradient(120deg,#10251f,#111827); border:1px solid #25634d; border-radius:14px; padding:24px; margin-bottom:18px; }}
+  .eyebrow, .kpi-label {{ color:#94a3b8; font-size:12px; text-transform:uppercase; letter-spacing:0.06em; }}
+  .hero-height {{ color:#6ee7b7; font-size:52px; line-height:1.1; font-weight:750; margin:6px 0 12px; }}
+  .hero-height span {{ font-size:24px; }}
+  .hero-copy p {{ margin:4px 0; }}
+  .hero-rejected {{ min-width:170px; padding:18px; border-left:3px solid #fb7185; background:#0f172a; border-radius:8px; }}
+  .hero-rejected strong {{ display:block; color:#fda4af; font-size:30px; }}
+  .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:22px; }}
   .kpi {{ background:#111827; border:1px solid #1e293b; border-radius:10px; padding:14px; }}
-  .kpi-label {{ color:#94a3b8; font-size:12px; text-transform:uppercase; letter-spacing:0.04em; }}
   .kpi-val {{ color:#38bdf8; font-size:22px; font-weight:700; margin-top:4px; }}
-  .card {{ background:#111827; border:1px solid #1e293b; border-radius:10px; padding:16px; margin-bottom:20px; }}
+  .card {{ background:#111827; border:1px solid #1e293b; border-radius:10px; padding:18px; margin-bottom:20px; }}
+  .rejection-card {{ border-color:#563040; }}
+  .rejection-card h2 {{ color:#fda4af; }}
+  .note {{ color:#94a3b8; font-size:13px; }}
   img {{ max-width:100%; border-radius:8px; display:block; margin:auto; }}
   table {{ width:100%; border-collapse:collapse; font-size:13px; }}
-  th, td {{ padding:8px 10px; border-bottom:1px solid #1e293b; text-align:left; }}
+  th, td {{ padding:9px 10px; border-bottom:1px solid #1e293b; text-align:left; white-space:nowrap; }}
   th {{ color:#94a3b8; font-weight:600; background:#0f172a; position:sticky; top:0; }}
   code {{ background:#1e293b; padding:2px 6px; border-radius:4px; color:#fbbf24; font-size:12px; }}
-  .scroll {{ max-height:460px; overflow-y:auto; }}
+  .scroll {{ max-height:460px; overflow:auto; }}
+  .toolbar {{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 0; }}
+  .toolbar input {{ background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:7px; padding:9px 12px; min-width:220px; }}
+  .toolbar button {{ background:#1e293b; color:#e2e8f0; border:1px solid #475569; border-radius:7px; padding:9px 12px; cursor:pointer; }}
+  .toolbar button:hover, .toolbar button.active {{ background:#164e63; border-color:#38bdf8; color:#fff; }}
+  .toolbar button:focus-visible, .toolbar input:focus-visible {{ outline:2px solid #6ee7b7; outline-offset:2px; }}
+  .result-count {{ color:#94a3b8; margin-left:auto; font-size:13px; }}
+  [hidden] {{ display:none !important; }}
+  footer {{ color:#64748b; font-size:12px; padding:4px 2px 16px; }}
+  @media (max-width:650px) {{ body {{ padding:16px; }} .hero {{ align-items:flex-start; flex-direction:column; }} .hero-rejected {{ width:100%; box-sizing:border-box; }} .result-count {{ width:100%; margin-left:0; }} }}
 </style>
 </head>
 <body>
-  <h1>stemtrace Steep-Terrain Tomographic Tree Inventory QA</h1>
-  <div class="subtitle">Source: <code>{html.escape(source_name)}</code> &middot; Tiles: {n_tiles} &middot; Runtime: {runtime_s:.2f} s &middot; CQR calibrated: {'Yes' if cqr_used else 'No (physics fallback)'}</div>
+  <h1>Tree inventory QA, with fake tallest trees removed</h1>
+  <div class="subtitle">Source: <code>{html.escape(source_name)}</code> &middot; Tiles: {n_tiles} &middot; Runtime: {runtime_s:.2f} s &middot; Calibrated intervals: {'Yes' if cqr_used else 'No (physics fallback)'}</div>
+
+  <section class="hero" aria-label="Tallest tree and structure rejection summary">
+    {tallest_html}
+    <div class="hero-rejected"><span class="eyebrow">Rejected structures</span><strong>{len(structures)}</strong><span>tallest rejected: {max_rejected_h:.2f} m</span></div>
+  </section>
 
   <div class="kpi-grid">
     <div class="kpi"><div class="kpi-label">Trees Traced</div><div class="kpi-val">{n_trees}</div></div>
     <div class="kpi"><div class="kpi-label">Median Height</div><div class="kpi-val">{np.median(heights):.2f} m</div></div>
-    <div class="kpi"><div class="kpi-label">Max Height</div><div class="kpi-val">{np.max(heights):.2f} m</div></div>
-    <div class="kpi"><div class="kpi-label">Median CI95 Width</div><div class="kpi-val">{np.median(ciws):.2f} m</div></div>
+    <div class="kpi"><div class="kpi-label">Median 95% CI Width</div><div class="kpi-val">{np.median(ciws):.2f} m</div></div>
     <div class="kpi"><div class="kpi-label">Median Slope</div><div class="kpi-val">{np.median(slopes):.1f}&deg;</div></div>
-    <div class="kpi"><div class="kpi-label">Steep Leaners / Graph Edits</div><div class="kpi-val">{n_leaners} / {n_graph}</div></div>
+    <div class="kpi"><div class="kpi-label">Trees Leaning 5+ Degrees</div><div class="kpi-val">{n_leaners}</div></div>
+    <div class="kpi"><div class="kpi-label">Graph Edits</div><div class="kpi-val">{n_graph}</div></div>
   </div>
 
   <div class="card">
-    <h2>Map &amp; Slope-Stratified Uncertainty Diagnostic</h2>
-    <img src="data:image/png;base64,{img_b64}" alt="stemtrace QC diagnostic"/>
+    <h2>Map and slope-stratified uncertainty</h2>
+    <img src="data:image/png;base64,{img_b64}" alt="Canopy map with traced lean vectors and tree height versus slope diagnostic"/>
+    <p class="note">Blue points are apices; orange crosses are modeled roots. Height is measured plumb above the modeled root, not along a leaning stem.</p>
   </div>
 
-  <div class="card">
-    <h2>Traced Trees (Sorted Descending by Height, Top 250)</h2>
+  <div class="card rejection-card">
+    <h2>Rejected fake-tree structures</h2>
+    <p>{html.escape(rejection_note)}</p>
     <div class="scroll">
       <table>
-        <thead><tr><th>Tree ID</th><th>Height (m)</th><th>95% CI (m)</th><th>CI Width</th><th>Slope</th><th>Lean</th><th>EIG Priority</th><th>DTM &sigma;</th><th>Verdict</th></tr></thead>
-        <tbody>{''.join(rows_html) if rows_html else '<tr><td colspan="9">No trees detected above height threshold.</td></tr>'}</tbody>
+        <thead><tr><th>Structure ID</th><th>Class</th><th>Height (m)</th><th>Points</th><th>Confidence</th></tr></thead>
+        <tbody>{''.join(rejected_rows_html) if rejected_rows_html else '<tr><td colspan="5">No rejected structures.</td></tr>'}</tbody>
       </table>
     </div>
   </div>
+
+  <div class="card">
+    <h2>Explore verified trees</h2>
+    <p class="note">Search by tree ID or assessment, or filter by terrain and lean. Controls run entirely in this file.</p>
+    <div class="toolbar">
+      <input id="tree-search" type="search" placeholder="Search trees or assessments" aria-label="Search trees"/>
+      <button type="button" class="active" data-filter="all" aria-pressed="true">All trees</button>
+      <button type="button" data-filter="steep" aria-pressed="false">Slope 30+ deg</button>
+      <button type="button" data-filter="lean" aria-pressed="false">Lean 5+ deg</button>
+      <span class="result-count" id="tree-count" aria-live="polite">{n_trees} of {n_trees} shown</span>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Tree ID</th><th>Height (m)</th><th>95% CI (m)</th><th>CI Width</th><th>Slope</th><th>Lean</th><th>Field Priority</th><th>Ground Sigma</th><th>Assessment</th></tr></thead>
+        <tbody>{''.join(rows_html) if rows_html else '<tr><td colspan="9">No trees detected above height threshold.</td></tr>'}</tbody>
+      </table>
+    </div>
+    <p id="no-tree-matches" class="note" hidden>No trees match the current search and filter.</p>
+  </div>
+
+  <footer>Self-contained stemtrace report. Uncertainty intervals describe model estimates and are not a substitute for field measurement.</footer>
+  <script>
+  (() => {{
+    const rows = Array.from(document.querySelectorAll('[data-tree-row]'));
+    const search = document.getElementById('tree-search');
+    const count = document.getElementById('tree-count');
+    const empty = document.getElementById('no-tree-matches');
+    const buttons = Array.from(document.querySelectorAll('[data-filter]'));
+    let activeFilter = 'all';
+    const applyFilters = () => {{
+      const query = search.value.trim().toLowerCase();
+      let visible = 0;
+      for (const row of rows) {{
+        const matchesText = !query || row.dataset.search.includes(query);
+        const matchesSteep = activeFilter !== 'steep' || Math.abs(Number(row.dataset.slope)) >= 30;
+        const matchesLean = activeFilter !== 'lean' || Math.abs(Number(row.dataset.lean)) >= 5;
+        const show = matchesText && matchesSteep && matchesLean;
+        row.hidden = !show;
+        if (show) visible += 1;
+      }}
+      count.textContent = `${{visible}} of ${{rows.length}} shown`;
+      empty.hidden = visible !== 0;
+    }};
+    search.addEventListener('input', applyFilters);
+    for (const button of buttons) {{
+      button.addEventListener('click', () => {{
+        activeFilter = button.dataset.filter;
+        for (const other of buttons) {{
+          const selected = other === button;
+          other.classList.toggle('active', selected);
+          other.setAttribute('aria-pressed', String(selected));
+        }}
+        applyFilters();
+      }});
+    }}
+  }})();
+  </script>
 </body>
 </html>"""
     p.write_text(doc, encoding='utf-8')

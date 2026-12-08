@@ -1132,6 +1132,7 @@ def run_pipeline(
         outputs_written['dtm_tif'] = str(tifs['dtm.tif'])
         outputs_written['dtm_sigma_tif'] = str(tifs['dtm_sigma.tif'])
 
+    rej_structs = primary.get('rejected_structures', [])
     elapsed_s = time.perf_counter() - t0
     if 'html' in fmt_set:
         qa_path = write_qa_html(
@@ -1143,6 +1144,7 @@ def run_pipeline(
             chm_grid=primary['chm_mosaic'],
             bounds_xy=pc['bounds_xy'],
             cqr_used=(cqr_cal is not None),
+            rejected_structures=rej_structs,
         )
         qc_path = write_qa_html(
             out_path / 'qc_report.html',
@@ -1153,11 +1155,11 @@ def run_pipeline(
             chm_grid=primary['chm_mosaic'],
             bounds_xy=pc['bounds_xy'],
             cqr_used=(cqr_cal is not None),
+            rejected_structures=rej_structs,
         )
         outputs_written['qa_html'] = str(qa_path)
         outputs_written['qc_html'] = str(qc_path)
 
-    rej_structs = primary.get('rejected_structures', [])
     tallest_rec = None
     if all_trees:
         t0_top = all_trees[0]

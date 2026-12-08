@@ -1,4 +1,4 @@
-"""Drop-in command-line interface (`stemtrace run`, `stemtrace calibrate`, `stemtrace bench`)."""
+"""Command-line interface for offline demos, point-cloud scans, calibration, and benchmarks."""
 
 from __future__ import annotations
 
@@ -72,6 +72,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_bench = sub.add_parser('bench', help='Run fast CPU synthetic physics & C99 kernel benchmark.')
     p_bench.add_argument('--seed', type=int, default=42, help='Random seed (default: 42).')
+
+    p_demo = sub.add_parser('demo', help='Run the bundled offline steep-cliff scene and openable QA deliverables.')
+    p_demo.add_argument('--out', default='stemtrace_demo_output', help='Output directory (default: ./stemtrace_demo_output).')
 
     p_tall = sub.add_parser('tallest', help='Identify the tallest verified real tree while rejecting anthropogenic fake-tree structures.')
     p_tall.add_argument('input', help='Input point cloud path (.las, .laz, .copc.laz, .npz) or directory of tiles.')
@@ -176,6 +179,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == 'bench':
         bench = run_benchmark_suite(seed=args.seed)
         print(json.dumps(bench, indent=2))
+        return 0
+
+    if args.command == 'demo':
+        from stemtrace.demo import format_demo_summary, run_demo
+
+        summary = run_demo(args.out)
+        print(format_demo_summary(summary, args.out))
         return 0
 
     if args.command == 'tallest':
