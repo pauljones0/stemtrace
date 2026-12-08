@@ -1,0 +1,316 @@
+{
+  "phase": "phase10_v14",
+  "caps_usd": {
+    "modal": 51.0,
+    "hf_jobs": 142.0,
+    "nebius": 20.0
+  },
+  "starting_balances_usd": {
+    "modal": 56.41,
+    "hf_jobs": 150.0,
+    "nebius": 100.0
+  },
+  "totals_usd": {
+    "modal": 38.1074,
+    "hf_jobs": 102.9433,
+    "nebius": 0.4699
+  },
+  "remaining_under_cap_usd": {
+    "modal": 12.8926,
+    "hf_jobs": 39.0567,
+    "nebius": 19.5301
+  },
+  "estimated_remaining_account_usd": {
+    "modal": 18.3026,
+    "hf_jobs": 47.0567,
+    "nebius": 99.5301
+  },
+  "events": [
+    {
+      "timestamp_utc": "2026-12-06T17:59:49Z",
+      "provider": "hf_jobs",
+      "stage": "stage0_5_microbench",
+      "job_name": "hf_microbench_a100_v14",
+      "usd": 0.0568,
+      "details": "job_id=6b15a206dccc34da945a63d5 flavor=a100-large stage=COMPLETED active_s=81.8",
+      "meta": {
+        "job_id": "6b15a206dccc34da945a63d5",
+        "flavor": "a100-large",
+        "stage_status": "COMPLETED",
+        "active_sec": 81.8
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-06T19:02:21Z",
+      "provider": "modal",
+      "stage": "stage0_cpu_prep",
+      "job_name": "modal_prep_v14_build_all",
+      "usd": 4.4357,
+      "details": "SSL=37165 dm={'train': 560, 'val': 80} ft=200 thumbs=2400"
+    },
+    {
+      "timestamp_utc": "2026-12-06T19:12:16Z",
+      "provider": "nebius",
+      "stage": "stage0_vlm_curation",
+      "job_name": "nebius_vlm_curator_v14",
+      "usd": 0.4699,
+      "details": "curated 2400/2400 public tiles | counts={'has_truck': 318, 'has_car': 419, 'has_tower_or_mast': 567, 'has_powerline': 530, 'has_wind_turbine': 0, 'has_crane': 2, 'has_building': 386}",
+      "meta": {
+        "n_curated_ok": 2400,
+        "positive_counts": {
+          "has_truck": 318,
+          "has_car": 419,
+          "has_tower_or_mast": 567,
+          "has_powerline": 530,
+          "has_wind_turbine": 0,
+          "has_crane": 2,
+          "has_building": 386
+        }
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-06T19:15:25Z",
+      "provider": "modal",
+      "stage": "stage0_vlm_merge_sync",
+      "job_name": "merge_vlm_and_sync_hf_v14",
+      "usd": 0.0221,
+      "details": "vlm={'train': 1045, 'val': 174} synced=['labeled_omni_v14', 'labeled_struct_v14', 'eval_only_forinstv2_test', 'eval_fake_tree_v14', 'mit_pretrained', 'staging_v14/all_v14_eval_rois.zip', 'staging_v14/manifest_eval_v14.json']"
+    },
+    {
+      "timestamp_utc": "2026-12-06T23:47:39Z",
+      "provider": "modal",
+      "stage": "stage1_ssl",
+      "job_name": "run_ssl_v14_remote",
+      "usd": 17.8658,
+      "details": "epochs=4 n_ssl=37165"
+    },
+    {
+      "timestamp_utc": "2026-12-06T23:53:05Z",
+      "provider": "modal",
+      "stage": "stage1_gate1a",
+      "job_name": "run_stage1_gates_v14_remote",
+      "usd": 0.3257,
+      "details": "gain=0.0336 struct9=0.3543"
+    },
+    {
+      "timestamp_utc": "2026-12-07T00:27:53Z",
+      "provider": "modal",
+      "stage": "stage1_gate1b_dales_canceled",
+      "job_name": "ap-Eioj8zhF0PHS0hbupmoti0",
+      "usd": 2.16,
+      "details": "Stopped stalled unauthenticated DALES-2 Modal H100 run at ~32.8m to protect Milestone 1 Modal cap"
+    },
+    {
+      "timestamp_utc": "2026-12-07T00:44:06Z",
+      "provider": "hf_jobs",
+      "stage": "stage1_gate1b_dales",
+      "job_name": "hf_gate1b_dales_v14",
+      "usd": 0.5332,
+      "details": "job_id=6b15fe4a5f905d9800637a5a flavor=a100-large stage=COMPLETED active_s=767.8",
+      "meta": {
+        "job_id": "6b15fe4a5f905d9800637a5a",
+        "flavor": "a100-large",
+        "stage_status": "COMPLETED",
+        "active_sec": 767.8
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T09:27:09Z",
+      "provider": "hf_jobs",
+      "stage": "stage2_panoptic_main",
+      "job_name": "hf_stage2_panoptic_main_v14",
+      "usd": 42.9552,
+      "details": "job_id=6b1602e15f905d9800638c57 flavor=h200 stage=COMPLETED active_s=30927.7",
+      "meta": {
+        "job_id": "6b1602e15f905d9800638c57",
+        "flavor": "h200",
+        "stage_status": "COMPLETED",
+        "active_sec": 30927.7
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T12:58:59Z",
+      "provider": "hf_jobs",
+      "stage": "stage2_panoptic_polish",
+      "job_name": "hf_stage2_panoptic_polish_v14",
+      "usd": 17.4912,
+      "details": "job_id=6b167c38dccc34da945ccd55 flavor=h200 stage=COMPLETED active_s=12593.6",
+      "meta": {
+        "job_id": "6b167c38dccc34da945ccd55",
+        "flavor": "h200",
+        "stage_status": "COMPLETED",
+        "active_sec": 12593.6
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T13:09:42Z",
+      "provider": "hf_jobs",
+      "stage": "stage2_eval_bakeoffs",
+      "job_name": "hf_eval_bakeoffs_v14",
+      "usd": 0.3483,
+      "details": "job_id=6b16ada66189de81a1f44916 flavor=a100-large stage=COMPLETED active_s=501.6",
+      "meta": {
+        "job_id": "6b16ada66189de81a1f44916",
+        "flavor": "a100-large",
+        "stage_status": "COMPLETED",
+        "active_sec": 501.6
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T13:23:42Z",
+      "provider": "hf_jobs",
+      "stage": "stage2_eval_bakeoffs",
+      "job_name": "hf_eval_bakeoffs_v14",
+      "usd": 0.3591,
+      "details": "job_id=6b16b14a6189de81a1f450cf flavor=a100-large stage=COMPLETED active_s=517.2",
+      "meta": {
+        "job_id": "6b16b14a6189de81a1f450cf",
+        "flavor": "a100-large",
+        "stage_status": "COMPLETED",
+        "active_sec": 517.2
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T13:36:13Z",
+      "provider": "hf_jobs",
+      "stage": "stage2_eval_bakeoffs",
+      "job_name": "hf_eval_bakeoffs_v14",
+      "usd": 0.4012,
+      "details": "job_id=6b16b3fc6189de81a1f455ef flavor=a100-large stage=COMPLETED active_s=577.8",
+      "meta": {
+        "job_id": "6b16b3fc6189de81a1f455ef",
+        "flavor": "a100-large",
+        "stage_status": "COMPLETED",
+        "active_sec": 577.8
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T13:44:23Z",
+      "provider": "hf_jobs",
+      "stage": "stage2_eval_fake_tree",
+      "job_name": "hf_eval_fake_tree_v14",
+      "usd": 0.2535,
+      "details": "job_id=6b16b6ba544e98e3afe7df6f flavor=a100-large stage=COMPLETED active_s=365.0",
+      "meta": {
+        "job_id": "6b16b6ba544e98e3afe7df6f",
+        "flavor": "a100-large",
+        "stage_status": "COMPLETED",
+        "active_sec": 365.0
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T18:09:15Z",
+      "provider": "hf_jobs",
+      "stage": "stage2_dales2_ephemeral_ft",
+      "job_name": "hf_dales2_ephemeral_ft_v14",
+      "usd": 21.9335,
+      "details": "job_id=6b16b84a544e98e3afe7e79e flavor=h200 stage=COMPLETED active_s=15792.1",
+      "meta": {
+        "job_id": "6b16b84a544e98e3afe7e79e",
+        "flavor": "h200",
+        "stage_status": "COMPLETED",
+        "active_sec": 15792.1
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T18:36:06Z",
+      "provider": "modal",
+      "stage": "stage3_cliff_aborted_ep12",
+      "job_name": "sylva-stage3-cliff-flow-v14",
+      "usd": 0.7646,
+      "details": "Aborted at ep12/14 (~11.6 min H100) after spotting background-supervision bug",
+      "meta": {
+        "app_id": "ap-QXKwPfYtmMH0hDB6BefJ6A",
+        "elapsed_min": 11.61
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T19:04:30Z",
+      "provider": "modal",
+      "stage": "stage3_partial_cal0_fail",
+      "job_name": "ap-OEruYd6wsqpqXwPCyULwBH",
+      "usd": 1.1795,
+      "details": "Stage 3 ran CliffAdapter+Flow (1074.2s) then hit valid_cal_trees=0"
+    },
+    {
+      "timestamp_utc": "2026-12-07T19:17:19Z",
+      "provider": "modal",
+      "stage": "stage3_partial_nameerror_to_tensors",
+      "job_name": "ap-aIr0oXUjgsOQzz9Pgx7eGd",
+      "usd": 0.2,
+      "details": "Stage 3 --reuse-ckpts hit NameError _to_tensors at 149.5s on H100"
+    },
+    {
+      "timestamp_utc": "2026-12-07T19:28:15Z",
+      "provider": "modal",
+      "stage": "stage3_partial_broken_pool",
+      "job_name": "ap-du0xnVNyeTAKodTYXPKc3E",
+      "usd": 0.2,
+      "details": "Stage 3 --reuse-ckpts hit BrokenProcessPool from spawn in Modal container after Flow audit"
+    },
+    {
+      "timestamp_utc": "2026-12-07T19:58:04Z",
+      "provider": "modal",
+      "stage": "stage3_partial_sigsegv_argtypes",
+      "job_name": "ap-1Tr02EZVwz5alesiEXgk1x",
+      "usd": 1.65,
+      "details": "8x Modal retries on SIGSEGV from missing 17th argtype in c_corridor_viterbi_v10 (24m51s H100)"
+    },
+    {
+      "timestamp_utc": "2026-12-07T20:15:23Z",
+      "provider": "modal",
+      "stage": "stage3_cliff_adapter_and_flow",
+      "job_name": "modal_cliff_adapter_and_flow_v14",
+      "usd": 0.8448,
+      "details": "n_cal=1110 cov=0.9631 base_mae=2.2423"
+    },
+    {
+      "timestamp_utc": "2026-12-07T20:23:50Z",
+      "provider": "modal",
+      "stage": "stage4_partial_sched_attr",
+      "job_name": "ap-QgT17Zr42fBRnsHcI9DCcJ",
+      "usd": 0.05,
+      "details": "Hit AttributeError sched.total_steps at step 1 of ep0 (~25s H100)"
+    },
+    {
+      "timestamp_utc": "2026-12-07T22:02:27Z",
+      "provider": "hf_jobs",
+      "stage": "stage2_dales2_ephemeral_ft_run2",
+      "job_name": "hf_dales2_ephemeral_ft_v14_run2",
+      "usd": 18.6113,
+      "details": "job_id=6b16f887d4e4160c761b7e31 flavor=h200 stage=COMPLETED active_s=13400.1",
+      "meta": {
+        "job_id": "6b16f887d4e4160c761b7e31",
+        "flavor": "h200",
+        "stage_status": "COMPLETED",
+        "active_sec": 13400.1
+      }
+    },
+    {
+      "timestamp_utc": "2026-12-07T22:16:35Z",
+      "provider": "modal",
+      "stage": "stage4_distill_onnx",
+      "job_name": "modal_distill_v14",
+      "usd": 7.2268,
+      "details": "fp32=32.66MB int8=17.1MB diff_pt=3.34e-05 wood_ratio=0.9348"
+    },
+    {
+      "timestamp_utc": "2026-12-07T23:15:43Z",
+      "provider": "modal",
+      "stage": "stage3_flow_cqr_refresh",
+      "job_name": "modal_cliff_adapter_and_flow_v14",
+      "usd": 0.4346,
+      "details": "n_cal=1110 cov=0.9739 base_mae=2.2423"
+    },
+    {
+      "timestamp_utc": "2026-12-07T23:47:19Z",
+      "provider": "modal",
+      "stage": "stage3_flow_retrain_cqr",
+      "job_name": "modal_cliff_adapter_and_flow_v14",
+      "usd": 0.7478,
+      "details": "n_cal=1110 cov=0.9631 base_mae=2.2423"
+    }
+  ],
+  "updated_at_utc": "2026-12-07T23:47:19Z",
+  "total_all_providers_usd": 141.5206
+}

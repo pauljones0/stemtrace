@@ -1,0 +1,38 @@
+{
+  "method": "mondrian_normalized_cqr_v13",
+  "alpha": 0.05,
+  "sigma_floor": 0.25,
+  "n_cal": 520,
+  "q_global": 0.62016,
+  "stratum_q": {
+    "flat_clean": 0.46589,
+    "flat_occluded": 0.42609,
+    "mod_15_30": 0.75314,
+    "steep_gt30": 2.56809
+  },
+  "stratum_n": {
+    "flat_clean": 350,
+    "flat_occluded": 15,
+    "mod_15_30": 80,
+    "steep_gt30": 75
+  },
+  "stratum_cal_cov": {
+    "flat_clean": 0.9571,
+    "flat_occluded": 1.0,
+    "mod_15_30": 0.975,
+    "steep_gt30": 0.9867
+  },
+  "regime_q": {
+    "lt15": 0.46589,
+    "15_30": 0.75314,
+    "ge30": 2.56809
+  },
+  "mean_sigma_cal_m": 1.3588,
+  "med_score": 0.1103,
+  "flow_cal_rmse_m": 1.2291,
+  "flow_cal_bias_m": -0.1339,
+  "n_train_trees": 1800,
+  "n_cal_trees": 520,
+  "elapsed_sec": 147.4,
+  "gpu_usd": 0.1617
+}

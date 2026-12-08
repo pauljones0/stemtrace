@@ -1,0 +1,76 @@
+{
+  "method": "mondrian_normalized_cqr_v14",
+  "alpha": 0.05,
+  "sigma_floor": 0.18,
+  "min_regime_n": 40,
+  "cal_n": 1110,
+  "q_global": 2.23977,
+  "regime_n": {
+    "flat_clean": 175,
+    "flat_occluded": 196,
+    "mod_clean": 170,
+    "mod_occluded": 199,
+    "steep_clean": 189,
+    "steep_occluded": 181
+  },
+  "regime_q": {
+    "flat_clean": 2.11686,
+    "flat_occluded": 1.65,
+    "mod_clean": 2.58354,
+    "mod_occluded": 2.13337,
+    "steep_clean": 3.51074,
+    "steep_occluded": 1.98142
+  },
+  "stratum_q": {
+    "flat_clean": 2.11686,
+    "flat_occluded": 1.65,
+    "mod_clean": 2.58354,
+    "mod_occluded": 2.13337,
+    "steep_clean": 3.51074,
+    "steep_occluded": 1.98142
+  },
+  "slope_n": {
+    "flat": 371,
+    "mod": 369,
+    "steep": 370
+  },
+  "slope_q": {
+    "flat": 1.67215,
+    "mod": 2.31258,
+    "steep": 2.46788
+  },
+  "slope_alias_q": {
+    "lt15": 1.67215,
+    "15_30": 2.31258,
+    "ge30": 2.46788
+  },
+  "stratum_cal_cov": {
+    "flat_clean": 0.9657,
+    "flat_occluded": 0.9643,
+    "mod_clean": 0.9647,
+    "mod_occluded": 0.9598,
+    "steep_clean": 0.963,
+    "steep_occluded": 0.9613
+  },
+  "cal_emp_coverage": 0.9631,
+  "cal_med_width_m": 3.921,
+  "sigma_phys_p10_p50_p90": [
+    0.2933,
+    0.8542,
+    2.4179
+  ],
+  "med_score": 0.6207,
+  "flow_cal_rmse_m": 1.2695,
+  "h0_cal_rmse_m": 1.9529,
+  "flow_cal_bias_m": -0.1531,
+  "tracer_cal_rmse_m": 1.9442,
+  "tracer_cal_bias_m": 0.948,
+  "n_train_trees": 2056,
+  "n_cal_trees": 1110,
+  "cliff_adapter_val_steep": {
+    "base_mae_before_m": 2.6762,
+    "base_mae_after_m": 2.2423,
+    "stem_mae_before_m": 0.8255,
+    "stem_mae_after_m": 0.7919
+  }
+}

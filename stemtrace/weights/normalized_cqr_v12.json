@@ -1,0 +1,15 @@
+{
+  "calibration_source": "heldout_val_cal_zero_trackABC_leakage",
+  "n_train_flow_trees": 202,
+  "n_val_cal_trees": 126,
+  "val_cal_flow_height_mae_m": 1.5471,
+  "mean_sigma_phys_m": 5.5145,
+  "q80_norm": 0.4252,
+  "q90_norm": 0.5943,
+  "q95_norm": 0.9265,
+  "val_cal_oof_cov90": 0.9804,
+  "val_cal_oof_cov80": 0.902,
+  "mean_90_interval_halfwidth_m": 3.277,
+  "elapsed_sec": 67.91,
+  "gpu_usd": 0.0745
+}

@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stemtrace"
+version = "2.0.0"
+description = "SylvaOmni-v2 10-class + Panoptic 3D LiDAR tree & structure tomography, drop-in tallest verified tree discovery, streaming LAS/LAZ/COPC tiling, multi-epoch ray fusion, and calibrated Mondrian CQR uncertainty."
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Paul Jones"}]
+requires-python = ">=3.10"
+keywords = ["lidar", "forestry", "point-cloud", "3d-segmentation", "panoptic", "conformal-prediction", "onnx"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.11",
+    "laspy>=2.5",
+    "pyproj>=3.6",
+    "shapely>=2.0",
+    "rasterio>=1.3",
+    "pyarrow>=14.0",
+    "matplotlib>=3.8",
+    "Pillow>=10.0",
+]
+
+[project.optional-dependencies]
+onnx = ["onnxruntime>=1.19"]
+all = ["onnxruntime>=1.19", "lazrs>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/pauljones0/stemtrace"
+Repository = "https://github.com/pauljones0/stemtrace"
+Releases = "https://github.com/pauljones0/stemtrace/releases"
+
+[project.scripts]
+stemtrace = "stemtrace.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["stemtrace*"]
+
+[tool.setuptools.package-data]
+stemtrace = ["physics/_v11_kernels.c", "physics/_v14_kernels.c", "weights/*.onnx", "weights/*.json"]

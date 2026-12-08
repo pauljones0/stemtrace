@@ -1,0 +1,59 @@
+"""stemtrace — Steep-terrain 3D LiDAR stem tomography, multi-tree graph tracing, and conformal uncertainty."""
+
+from __future__ import annotations
+
+__version__ = '2.0.0'
+
+from stemtrace.physics.stem_tracer_v11 import build_conical_beer_lambert_v11, trace_stem_v11
+from stemtrace.physics.stem_tracer_v12 import trace_crop_with_neighbors_v12, trace_stem_v12
+from stemtrace.physics.stem_tracer_v13 import trace_crop_with_neighbors_v13, trace_stem_v13
+from stemtrace.physics.stem_tracer_v14 import trace_crop_with_neighbors_v14, trace_stem_v14
+from stemtrace.physics.tile_graph import solve_tile_mutual_exclusion_v11, trace_crop_with_neighbors_v11, trace_tile_v11
+
+
+def run_pipeline(*args, **kwargs):
+    """Run full buffered-tile stem tomography & GIS export pipeline."""
+    from stemtrace.pipeline import run_pipeline as _run_pipeline
+
+    return _run_pipeline(*args, **kwargs)
+
+
+def run_tallest_tree(*args, **kwargs):
+    """Identify the tallest verified real tree while rejecting anthropogenic structures."""
+    from stemtrace.pipeline import run_tallest_tree as _run_tallest
+
+    return _run_tallest(*args, **kwargs)
+
+
+def run_scan_v13(*args, **kwargs):
+    """Run full panoptic `SylvaOmni` + cliff tomography scan across a LAS/LAZ/COPC/NPZ input."""
+    from stemtrace.pipeline import run_scan_v13 as _run_scan
+
+    return _run_scan(*args, **kwargs)
+
+
+def run_scan_v14(*args, **kwargs):
+    """Run full `SylvaOmni-v2` panoptic + cliff tomography + structure-verified scan."""
+    from stemtrace.pipeline import run_scan_v14 as _run_scan
+
+    return _run_scan(*args, **kwargs)
+
+
+__all__ = [
+    '__version__',
+    'build_conical_beer_lambert_v11',
+    'run_pipeline',
+    'run_tallest_tree',
+    'run_scan_v13',
+    'run_scan_v14',
+    'solve_tile_mutual_exclusion_v11',
+    'trace_crop_with_neighbors_v11',
+    'trace_stem_v11',
+    'trace_stem_v12',
+    'trace_crop_with_neighbors_v12',
+    'trace_stem_v13',
+    'trace_crop_with_neighbors_v13',
+    'trace_stem_v14',
+    'trace_crop_with_neighbors_v14',
+    'trace_tile_v11',
+]
