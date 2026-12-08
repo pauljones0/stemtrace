@@ -142,6 +142,13 @@ class StemtraceDemoCliTests(unittest.TestCase):
         self.assertIn('Verified trees: 3', self.proc.stdout)
         self.assertIn('Rejected fake-tree structures: 2', self.proc.stdout)
         self.assertIn('The tallest object was rejected as a structure', self.proc.stdout)
+        self.assertIn(f"Runtime: {float(self.summary['runtime_s']):.1f} s (CPU ONNX)", self.proc.stdout)
+        self.assertIn('Trees GeoJSON:', self.proc.stdout)
+        self.assertIn('trees.geojson', self.proc.stdout)
+        self.assertIn('Rejected structures GeoJSON:', self.proc.stdout)
+        self.assertIn('rejected_structures.geojson', self.proc.stdout)
+        self.assertIn('3D stems PLY:', self.proc.stdout)
+        self.assertIn('stems_3d.ply', self.proc.stdout)
         self.assertIn('Next: stemtrace tallest', self.proc.stdout)
         self.assertIn('Synthetic demonstration only', self.proc.stdout)
 
@@ -228,6 +235,17 @@ class StemtraceDemoCliTests(unittest.TestCase):
         self.assertIn('<strong>Tower</strong>', qa)
         self.assertIn('<strong>Building</strong>', qa)
         self.assertIn('search.addEventListener', qa)
+        self.assertIn('plumb_consistent_observed plumb consistent observed', qa)
+        self.assertIn('<span class="assessment-pill">plumb consistent observed</span>', qa)
+        self.assertNotIn('<code>plumb_consistent_observed</code>', qa)
+        self.assertIn('<th class="numeric" aria-sort="descending"><button class="sort-button" type="button" data-sort="height">', qa)
+        self.assertIn("let sortKey = 'height';", qa)
+        self.assertIn('let sortAscending = false;', qa)
+        self.assertIn('th[aria-sort="ascending"] .sort-button::after { content: " ▲"; }', qa)
+        self.assertIn('th[aria-sort="descending"] .sort-button::after { content: " ▼"; }', qa)
+        self.assertIn('th.numeric, td.numeric { text-align:right; font-variant-numeric:tabular-nums; }', qa)
+        self.assertIn('empty.hidden = rows.length === 0 || visible !== 0;', qa)
+        self.assertIn('cross-tile conflicts resolved', qa)
         self.assertNotIn('<script src=', qa)
         self.assertNotIn('http://', qa)
         self.assertNotIn('https://', qa)
@@ -261,7 +279,7 @@ class StemtraceDemoCliTests(unittest.TestCase):
         trees = [_qa_tree(f'tree_{index:04d}', 20.0 + index * 0.1, None) for index in range(260)]
         structures = [
             {'structure_id': 'low', 'class_name': 'Building', 'height_m': 10.0},
-            {'structure_id': 'tall', 'class_name': 'Tower', 'height_m': 60.0},
+            {'structure_id': 'tall', 'class_name': 'Tower', 'height_m': 60.0, 'n_points': 3212},
             {'structure_id': 'middle', 'class_name': 'Tower', 'height_m': 30.0},
         ]
         with tempfile.TemporaryDirectory(prefix='stemtrace_qa_edges_') as tmp:
@@ -280,6 +298,7 @@ class StemtraceDemoCliTests(unittest.TestCase):
             self.assertIn('data-lean="0.000"', text)
             self.assertLess(text.index('>tall</td>'), text.index('>middle</td>'))
             self.assertLess(text.index('>middle</td>'), text.index('>low</td>'))
+            self.assertIn('<td class="numeric">3,212</td>', text)
 
             empty = write_qa_html(
                 Path(tmp) / 'empty.html',
@@ -292,6 +311,45 @@ class StemtraceDemoCliTests(unittest.TestCase):
             self.assertIn('0 rejected structures', empty)
             self.assertNotIn('tallest rejected: 0.00 m', empty)
             self.assertIn('0 of 0 shown', empty)
+            self.assertIn('empty.hidden = rows.length === 0 || visible !== 0;', empty)
+
+            from matplotlib.axes import Axes
+
+            annotations = []
+            original_annotate = Axes.annotate
+
+            def capture_annotate(ax: Axes, *args: object, **kwargs: object) -> object:
+                annotations.append((args, kwargs))
+                return original_annotate(ax, *args, **kwargs)
+
+            label_structures = [
+                {
+                    'structure_id': f'structure_{index}',
+                    'class_name': 'Tower' if index % 2 else 'Building',
+                    'height_m': float(index + 1),
+                    'top_xyz': [9.0 if index % 2 else 1.0, 5.0, 20.0],
+                }
+                for index in range(10)
+            ]
+            with patch.object(Axes, 'annotate', new=capture_annotate):
+                write_qa_html(
+                    Path(tmp) / 'annotations.html',
+                    [],
+                    source_name='annotation test',
+                    runtime_s=0.1,
+                    n_tiles=1,
+                    bounds_xy=(0.0, 0.0, 10.0, 10.0),
+                    rejected_structures=label_structures,
+                )
+            self.assertEqual(len(annotations), 8)
+            right = next(kwargs for args, kwargs in annotations if args[1][0] > 5.0)
+            left = next(kwargs for args, kwargs in annotations if args[1][0] < 5.0)
+            self.assertEqual(right['ha'], 'right')
+            self.assertEqual(right['xytext'], (-6, 6))
+            self.assertTrue(right['clip_on'])
+            self.assertEqual(left['ha'], 'left')
+            self.assertEqual(left['xytext'], (6, 6))
+            self.assertTrue(all(kwargs['clip_on'] for _args, kwargs in annotations))
 
     def test_07_existing_commands_demo_flags_public_api_and_gitignore(self) -> None:
         parser = _build_parser()

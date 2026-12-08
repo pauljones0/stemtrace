@@ -682,18 +682,29 @@ def _render_qa_preview_png_b64(
         ax0.plot([axy[0], rxy[0]], [axy[1], rxy[1]], color='#f97316', lw=1.6, alpha=0.9)
         ax0.scatter([axy[0]], [axy[1]], s=24, c='#38bdf8', edgecolors='#0f172a', linewidths=0.6, zorder=4)
         ax0.scatter([rxy[0]], [rxy[1]], s=20, marker='x', c='#f97316', zorder=4)
+    annotation_structures = []
     for structure in rejected_structures or []:
         top_xyz = structure.get('top_xyz', structure.get('centroid_xyz'))
         if top_xyz is None or len(top_xyz) < 2:
             continue
-        class_name = str(structure.get('class_name', 'Structure'))
         ax0.scatter(
             [float(top_xyz[0])], [float(top_xyz[1])], s=52, marker='s',
             facecolors='none', edgecolors='#fbbf24', linewidths=1.6, zorder=5,
         )
+        annotation_structures.append((structure, top_xyz))
+    tallest_labels = sorted(
+        annotation_structures,
+        key=lambda item: -float(item[0].get('height_m') or 0.0),
+    )[:8]
+    for structure, top_xyz in tallest_labels:
+        class_name = str(structure.get('class_name', 'Structure'))
+        x, y = float(top_xyz[0]), float(top_xyz[1])
+        on_right = x > (xmin + xmax) / 2
         ax0.annotate(
-            f'Rejected {class_name}', (float(top_xyz[0]), float(top_xyz[1])),
-            xytext=(6, 6), textcoords='offset points', color='#fde68a', fontsize=8, weight='bold',
+            f'Rejected {class_name}', (x, y),
+            xytext=(-6, 6) if on_right else (6, 6), textcoords='offset points',
+            ha='right' if on_right else 'left', clip_on=True,
+            color='#fde68a', fontsize=8, weight='bold',
         )
     from matplotlib.lines import Line2D
 
@@ -775,7 +786,7 @@ def write_qa_html(
     rows_html = []
     for rec in sorted(trees, key=lambda r: -float(r.get('height_m', 0.0)))[:250]:
         a = _tree_attr_dict(rec)
-        search_text = html.escape(f"{a['tree_id']} {a['verdict'].replace('_', ' ')}".lower(), quote=True)
+        search_text = html.escape(f"{a['tree_id']} {a['verdict']} {a['verdict'].replace('_', ' ')}".lower(), quote=True)
         rows_html.append(
             f'<tr data-tree-row data-tree-id="{html.escape(a["tree_id"], quote=True)}" '
             f'data-height="{a["height_m"]:.4f}" data-ci-width="{a["ci95_width_m"]:.4f}" '
@@ -783,14 +794,14 @@ def write_qa_html(
             f'data-priority="{a["bayesian_eig_score"]:.4f}" data-ground-sigma="{a["sigma_dtm_m"]:.4f}" '
             f'data-assessment="{html.escape(a["verdict"], quote=True)}" data-search="{search_text}">'
             f"<td><strong>{html.escape(a['tree_id'])}</strong></td>"
-            f"<td>{a['height_m']:.2f}</td>"
-            f"<td>[{a['ci95_lo_m']:.2f}, {a['ci95_hi_m']:.2f}]</td>"
-            f"<td>{a['ci95_width_m']:.2f}</td>"
-            f"<td>{a['slope_deg']:.1f}&deg;</td>"
-            f"<td>{a['lean_m']:.2f} m ({a['lean_deg']:.1f}&deg;)</td>"
-            f"<td>{a['bayesian_eig_score']:.3f}</td>"
-            f"<td>{a['sigma_dtm_m']:.2f}</td>"
-            f"<td><code>{html.escape(a['verdict'])}</code></td></tr>"
+            f"<td class=\"numeric\">{a['height_m']:.2f}</td>"
+            f"<td class=\"numeric\">[{a['ci95_lo_m']:.2f}, {a['ci95_hi_m']:.2f}]</td>"
+            f"<td class=\"numeric\">{a['ci95_width_m']:.2f}</td>"
+            f"<td class=\"numeric\">{a['slope_deg']:.1f}&deg;</td>"
+            f"<td class=\"numeric\">{a['lean_m']:.2f} m ({a['lean_deg']:.1f}&deg;)</td>"
+            f"<td class=\"numeric\">{a['bayesian_eig_score']:.3f}</td>"
+            f"<td class=\"numeric\">{a['sigma_dtm_m']:.2f}</td>"
+            f"<td><span class=\"assessment-pill\">{html.escape(a['verdict'].replace('_', ' '))}</span></td></tr>"
         )
 
     rejected_rows_html = []
@@ -798,9 +809,9 @@ def write_qa_html(
         rejected_rows_html.append(
             f"<tr><td>{html.escape(str(st.get('structure_id', '')))}</td>"
             f"<td><strong>{html.escape(str(st.get('class_name', 'Unknown')))}</strong></td>"
-            f"<td>{float(st.get('height_m') or 0.0):.2f}</td>"
-            f"<td>{int(st.get('n_points', 0))}</td>"
-            f"<td>{float(st.get('confidence', 0.0)):.2f}</td></tr>"
+            f"<td class=\"numeric\">{float(st.get('height_m') or 0.0):.2f}</td>"
+            f"<td class=\"numeric\">{int(st.get('n_points', 0)):,}</td>"
+            f"<td class=\"numeric\">{float(st.get('confidence', 0.0)):.2f}</td></tr>"
         )
     rejection_note = (
         f'The tallest rejected object is {max_rejected_h:.2f} m. It is excluded from the tree inventory.'
@@ -840,7 +851,8 @@ def write_qa_html(
   .hero-rejected strong {{ display:block; color:#fda4af; font-size:30px; }}
   .kpi-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:22px; }}
   .kpi {{ background:#111827; border:1px solid #1e293b; border-radius:10px; padding:14px; }}
-  .kpi-val {{ color:#38bdf8; font-size:22px; font-weight:700; margin-top:4px; }}
+  .kpi-val {{ color:#38bdf8; font-size:22px; font-weight:700; margin-top:4px; font-variant-numeric:tabular-nums; }}
+  .kpi-note {{ color:#94a3b8; font-size:11px; margin-top:2px; }}
   .card {{ background:#111827; border:1px solid #1e293b; border-radius:10px; padding:18px; margin-bottom:20px; }}
   .rejection-card {{ border-color:#563040; }}
   .rejection-card h2 {{ color:#fda4af; }}
@@ -848,10 +860,16 @@ def write_qa_html(
   img {{ max-width:100%; border-radius:8px; display:block; margin:auto; }}
   table {{ width:100%; border-collapse:collapse; font-size:13px; }}
   th, td {{ padding:9px 10px; border-bottom:1px solid #1e293b; text-align:left; white-space:nowrap; }}
+  th.numeric, td.numeric {{ text-align:right; font-variant-numeric:tabular-nums; }}
   th {{ color:#94a3b8; font-weight:600; background:#0f172a; position:sticky; top:0; }}
   th .sort-button {{ border:0; background:transparent; color:inherit; font:inherit; padding:0; cursor:pointer; text-align:left; }}
+  th.numeric .sort-button {{ width:100%; text-align:right; }}
   th .sort-button:hover, th .sort-button:focus-visible {{ color:#6ee7b7; outline:1px solid #6ee7b7; outline-offset:3px; }}
+  th[aria-sort="ascending"], th[aria-sort="descending"] {{ color:#6ee7b7; background:#172554; }}
+  th[aria-sort="ascending"] .sort-button::after {{ content: " ▲"; }}
+  th[aria-sort="descending"] .sort-button::after {{ content: " ▼"; }}
   code {{ background:#1e293b; padding:2px 6px; border-radius:4px; color:#fbbf24; font-size:12px; }}
+  .assessment-pill {{ display:inline-block; background:#16332b; border:1px solid #25634d; border-radius:999px; padding:2px 8px; color:#a7f3d0; font-size:12px; }}
   .scroll {{ max-height:460px; overflow:auto; }}
   .toolbar {{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 0; }}
   .toolbar input {{ background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:7px; padding:9px 12px; min-width:220px; }}
@@ -879,7 +897,7 @@ def write_qa_html(
     <div class="kpi"><div class="kpi-label">Median 95% CI Width</div><div class="kpi-val">{np.median(ciws):.2f} m</div></div>
     <div class="kpi"><div class="kpi-label">Median Slope</div><div class="kpi-val">{np.median(slopes):.1f}&deg;</div></div>
     <div class="kpi"><div class="kpi-label">Trees Leaning 5+ Degrees</div><div class="kpi-val">{n_leaners}</div></div>
-    <div class="kpi"><div class="kpi-label">Graph Edits</div><div class="kpi-val">{n_graph}</div></div>
+    <div class="kpi"><div class="kpi-label">Graph Edits</div><div class="kpi-val">{n_graph}</div><div class="kpi-note">cross-tile conflicts resolved</div></div>
   </div>
 
   <div class="card">
@@ -893,7 +911,7 @@ def write_qa_html(
     <p>{html.escape(rejection_note)}</p>
     <div class="scroll">
       <table>
-        <thead><tr><th>Structure ID</th><th>Class</th><th>Height (m)</th><th>Points</th><th>Confidence</th></tr></thead>
+        <thead><tr><th>Structure ID</th><th>Class</th><th class="numeric">Height (m)</th><th class="numeric">Points</th><th class="numeric">Confidence</th></tr></thead>
         <tbody>{''.join(rejected_rows_html) if rejected_rows_html else '<tr><td colspan="5">No rejected structures.</td></tr>'}</tbody>
       </table>
     </div>
@@ -913,13 +931,13 @@ def write_qa_html(
       <table>
         <thead><tr>
           <th aria-sort="none"><button class="sort-button" type="button" data-sort="tree-id">Tree ID</button></th>
-          <th aria-sort="none"><button class="sort-button" type="button" data-sort="height">Height (m)</button></th>
-          <th>95% interval (m)</th>
-          <th aria-sort="none"><button class="sort-button" type="button" data-sort="ci-width">Interval width (m)</button></th>
-          <th aria-sort="none"><button class="sort-button" type="button" data-sort="slope">Slope (degrees)</button></th>
-          <th aria-sort="none"><button class="sort-button" type="button" data-sort="lean">Lean: distance and angle</button></th>
-          <th aria-sort="none"><button class="sort-button" type="button" data-sort="priority">Field-check priority</button></th>
-          <th aria-sort="none"><button class="sort-button" type="button" data-sort="ground-sigma">Ground uncertainty (m)</button></th>
+          <th class="numeric" aria-sort="descending"><button class="sort-button" type="button" data-sort="height">Height (m)</button></th>
+          <th class="numeric">95% interval (m)</th>
+          <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="ci-width">Interval width (m)</button></th>
+          <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="slope">Slope (degrees)</button></th>
+          <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="lean">Lean: distance and angle</button></th>
+          <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="priority">Field-check priority</button></th>
+          <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="ground-sigma">Ground uncertainty (m)</button></th>
           <th aria-sort="none"><button class="sort-button" type="button" data-sort="assessment">Trace assessment</button></th>
         </tr></thead>
         <tbody data-tree-body>{''.join(rows_html) if rows_html else '<tr><td colspan="9">No trees detected above height threshold.</td></tr>'}</tbody>
@@ -942,8 +960,8 @@ def write_qa_html(
     const loadedNote = {json.dumps(loaded_note)};
     const collator = new Intl.Collator(undefined, {{numeric:true, sensitivity:'base'}});
     let activeFilter = 'all';
-    let sortKey = '';
-    let sortAscending = true;
+    let sortKey = 'height';
+    let sortAscending = false;
     const dataValue = (row, key) => row.dataset[key.replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase())];
     const applyFilters = () => {{
       const query = search.value.trim().toLowerCase();
@@ -957,7 +975,7 @@ def write_qa_html(
         if (show) visible += 1;
       }}
       count.textContent = `${{visible}} of ${{totalTrees}} shown${{loadedNote}}`;
-      empty.hidden = visible !== 0;
+      empty.hidden = rows.length === 0 || visible !== 0;
     }};
     const applySort = (key) => {{
       const textColumn = key === 'tree-id' || key === 'assessment';

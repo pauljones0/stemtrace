@@ -277,6 +277,7 @@ def format_demo_summary(summary: dict[str, Any], out_dir: str | Path | None = No
         'stemtrace offline demo',
         'Scene: synthetic 32-degree slope with three conifers, a lookout tower, and a cabin.',
         f"Points: {int(summary['n_points']):,} | Verified trees: {int(summary['n_trees'])}",
+        f"Runtime: {float(summary.get('runtime_s', 0.0)):.1f} s ({str(summary.get('device', 'cpu')).upper()} ONNX)",
         '',
     ]
     if tallest is None:
@@ -304,6 +305,9 @@ def format_demo_summary(summary: dict[str, Any], out_dir: str | Path | None = No
     lines.extend([
         '',
         f"Open interactive QA: {out_path / 'qa_report.html'}",
+        f"Trees GeoJSON: {out_path / 'trees.geojson'}",
+        f"Rejected structures GeoJSON: {out_path / 'rejected_structures.geojson'}",
+        f"3D stems PLY: {out_path / 'stems_3d.ply'}",
         f"All GIS, table, 3D, raster, and JSON outputs: {out_path}",
         'Next: stemtrace tallest your_forest.laz --out ./tallest_output',
         'Synthetic demonstration only; not a field measurement or benchmark result.',

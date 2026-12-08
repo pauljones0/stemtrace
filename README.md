@@ -19,7 +19,7 @@ Install from a clean checkout:
 git clone https://github.com/pauljones0/stemtrace.git
 cd stemtrace
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[onnx]"
+pip install -e ".[onnx]"  # use ".[all]" for .laz/.copc.laz
 ```
 
 Then run the offline demo:
@@ -32,14 +32,22 @@ stemtrace demo
 stemtrace offline demo
 Scene: synthetic 32-degree slope with three conifers, a lookout tower, and a cabin.
 Points: 7,673 | Verified trees: 3
+Runtime: 6.0 s (CPU ONNX)
 
 Tallest verified tree: 38.45 m
 95% uncertainty interval: [35.86, 41.04] m
 Slope: 31.7 deg | Lean: 2.1 deg
+Trace assessment: plumb consistent observed
 Rejected fake-tree structures: 2 (Tower 55.63 m; Building 8.42 m)
 The tallest object was rejected as a structure, not reported as a tree.
 
+Open interactive QA: /tmp/stemtrace_r3_demo/stemtrace_demo_output/qa_report.html
+Trees GeoJSON: /tmp/stemtrace_r3_demo/stemtrace_demo_output/trees.geojson
+Rejected structures GeoJSON: /tmp/stemtrace_r3_demo/stemtrace_demo_output/rejected_structures.geojson
+3D stems PLY: /tmp/stemtrace_r3_demo/stemtrace_demo_output/stems_3d.ply
+All GIS, table, 3D, raster, and JSON outputs: /tmp/stemtrace_r3_demo/stemtrace_demo_output
 Next: stemtrace tallest your_forest.laz --out ./tallest_output
+Synthetic demonstration only; not a field measurement or benchmark result.
 ```
 
 No data download is needed. The bundled [synthetic scene](examples/README.md) has 7,673 float64 points on a 32-degree slope: a nearly plumb 38 m giant, a 26 m downhill leaner, a smaller 24 m conifer, a taller 55 m lookout tower, and a low cabin. Its fictional UTM 32N coordinates are not a surveyed site. The demo recovers all three trees, places each planted height inside its recovered 95% interval, and rejects both structures.
@@ -139,9 +147,13 @@ The semantic classes are Ground, TreeWood, TreeLeaf, LowVeg, Building, Tower, Po
 
 <img src="docs/figures/fig3_fake_tree_discrimination_v14.png" alt="Fake-tree rejection benchmark and semantic confusion matrix across towers, buildings, powerlines, and other structures" width="100%">
 
+*Only 1 of 163 structure traps became a false tallest tree; the confusion matrix shows where semantic errors remain.*
+
 ### Benchmark and model overview
 
 <img src="docs/figures/fig1_v14_radar_and_sota_matrix.png" alt="Eight-category benchmark overview and comparison with earlier models and published baselines" width="100%">
+
+*Eight benchmark views compare stemtrace with earlier models and published baselines, including the remaining rare-class limitations.*
 
 <details>
 <summary><strong>More proof plots and training diagnostics (5 figures)</strong></summary>
@@ -150,21 +162,31 @@ The semantic classes are Ground, TreeWood, TreeLeaf, LowVeg, Building, Tower, Po
 
 <img src="docs/figures/fig2_panoptic_and_dales_rare_classes_v14.png" alt="Zero-shot tree instance and wood segmentation plus zero-retention urban transfer results" width="100%">
 
+*Zero-shot tree instance and wood segmentation accompany urban transfer results, including weaker Truck and Fence classes.*
+
 ### Uncertainty calibration
 
 <img src="docs/figures/fig5_mondrian_cqr_reliability_v14.png" alt="Coverage and interval-width diagnostics for calibrated height uncertainty" width="100%">
+
+*Calibration across 1,110 out-of-fold trees reaches 88.7% exact coverage with a 3.48 m median 95% interval width.*
 
 ### Repeat surveys and model comparisons
 
 <img src="docs/figures/fig6_multiepoch_and_ablation_v14.png" alt="Repeat-survey agreement and detailed model comparison results" width="100%">
 
+*All eight repeat-survey pairs have overlapping intervals, while the comparison panels separate accuracy changes by model configuration.*
+
 ### CPU, GPU, and quantized-model checks
 
 <img src="docs/figures/fig7_speed_efficiency_and_parity_v14.png" alt="Throughput, runtime, and full-precision versus quantized model agreement" width="100%">
 
+*CPU and H100 timings appear alongside full-precision and quantized-model agreement checks.*
+
 ### Architecture, training curves, and cloud cost
 
 <img src="docs/figures/fig8_compute_ledger_and_architecture_v14.png" alt="Model architecture, training curves, and itemized cloud compute spending" width="100%">
+
+*The architecture and training curves accompany the itemized $141.52 cloud-compute ledger.*
 
 </details>
 
@@ -231,7 +253,7 @@ python -m unittest -v stemtrace.tests.test_cli_e2e
 stemtrace bench
 ```
 
-The demo tests run the default `stemtrace demo` command and the quantized-model/JSON options through the actual CLI. They verify all three trees and their intervals, both rejected structures, valid WGS84 transforms, byte-for-byte scene regeneration, wheel-style fallback generation, output files, XSS escaping, pagination, null handling, and interactive report controls.
+Run the demo and CLI suites separately as shown above. They use bundled or generated data and write test outputs to temporary directories; the optional Weiser check runs only when its local crop fixture is available.
 
 ## License and commercial-safe provenance
 
