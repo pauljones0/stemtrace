@@ -705,6 +705,8 @@ def _render_qa_preview_png_b64(
             xytext=(-6, 6) if on_right else (6, 6), textcoords='offset points',
             ha='right' if on_right else 'left', clip_on=True,
             color='#fde68a', fontsize=8, weight='bold',
+            bbox=dict(boxstyle='round,pad=0.2', fc='#0b1120', ec='#334155', lw=0.6, alpha=0.88),
+            zorder=6,
         )
     from matplotlib.lines import Line2D
 

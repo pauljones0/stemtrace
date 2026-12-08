@@ -41,11 +41,11 @@ Trace assessment: plumb consistent observed
 Rejected fake-tree structures: 2 (Tower 55.63 m; Building 8.42 m)
 The tallest object was rejected as a structure, not reported as a tree.
 
-Open interactive QA: /tmp/stemtrace_r3_demo/stemtrace_demo_output/qa_report.html
-Trees GeoJSON: /tmp/stemtrace_r3_demo/stemtrace_demo_output/trees.geojson
-Rejected structures GeoJSON: /tmp/stemtrace_r3_demo/stemtrace_demo_output/rejected_structures.geojson
-3D stems PLY: /tmp/stemtrace_r3_demo/stemtrace_demo_output/stems_3d.ply
-All GIS, table, 3D, raster, and JSON outputs: /tmp/stemtrace_r3_demo/stemtrace_demo_output
+Open interactive QA: /path/to/stemtrace/stemtrace_demo_output/qa_report.html
+Trees GeoJSON: /path/to/stemtrace/stemtrace_demo_output/trees.geojson
+Rejected structures GeoJSON: /path/to/stemtrace/stemtrace_demo_output/rejected_structures.geojson
+3D stems PLY: /path/to/stemtrace/stemtrace_demo_output/stems_3d.ply
+All GIS, table, 3D, raster, and JSON outputs: /path/to/stemtrace/stemtrace_demo_output
 Next: stemtrace tallest your_forest.laz --out ./tallest_output
 Synthetic demonstration only; not a field measurement or benchmark result.
 ```
