@@ -5,7 +5,7 @@
 [![Release: v2.0.0](https://img.shields.io/badge/release-v2.0.0-blue)](https://github.com/pauljones0/stemtrace/releases/tag/v2.0.0)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![CPU inference: ONNX](https://img.shields.io/badge/CPU_inference-ONNX-orange)](#included-models)
-[![Standalone tests: 45/45](https://img.shields.io/badge/standalone_tests-45%2F45-brightgreen)](#tests-and-reproducibility)
+[![Standalone tests: 48/48](https://img.shields.io/badge/standalone_tests-48%2F48-brightgreen)](#tests-and-reproducibility)
 
 <img src="docs/figures/fig4_steep_cliff_tomography_and_overlays_v14.png" alt="Steep-cliff tree tracing: raw LiDAR, modeled ground, trunk paths, and height estimates compared with field measurements" width="100%">
 
@@ -25,14 +25,35 @@ pip install -e ".[onnx]"
 Then run the offline demo:
 
 ```bash
-stemtrace demo --out ./demo_output
+stemtrace demo
 ```
 
-No data download is needed. The bundled [synthetic scene](examples/README.md) has 7,800 points, a 35-degree slope, two conifers, a downhill-leaning tree, a taller lookout tower, and a building. It uses local coordinates, not a real location.
+```text
+stemtrace offline demo
+Scene: synthetic 32-degree slope with three conifers, a lookout tower, and a cabin.
+Points: 7,673 | Verified trees: 3
 
-The command prints the tallest verified tree, its 95% interval and lean, and the rejected structures. Open **`demo_output/qa_report.html`** to search and filter the inventory, inspect the canopy map, and see exactly which structures were rejected. GeoJSON, GeoPackage, CSV, Parquet, 3D stems, rasters, and JSON summaries are written beside it.
+Tallest verified tree: 38.45 m
+95% uncertainty interval: [35.86, 41.04] m
+Slope: 31.7 deg | Lean: 2.1 deg
+Rejected fake-tree structures: 2 (Tower 55.63 m; Building 8.42 m)
+The tallest object was rejected as a structure, not reported as a tree.
 
-For compressed `.laz` and `.copc.laz` input, install with `pip install -e ".[all]"` instead.
+Next: stemtrace tallest your_forest.laz --out ./tallest_output
+```
+
+No data download is needed. The bundled [synthetic scene](examples/README.md) has 7,673 float64 points on a 32-degree slope: a nearly plumb 38 m giant, a 26 m downhill leaner, a smaller 24 m conifer, a taller 55 m lookout tower, and a low cabin. Its fictional UTM 32N coordinates are not a surveyed site. The demo recovers all three trees, places each planted height inside its recovered 95% interval, and rejects both structures.
+
+Open **`stemtrace_demo_output/qa_report.html`** to search, filter, and sort the inventory, inspect the labeled canopy map, and see exactly which structures were rejected. GeoJSON with valid WGS84 coordinates, GeoPackage, CSV, Parquet, 3D stems, rasters, and JSON summaries are written beside it.
+
+To use the smaller quantized model or request machine-readable output:
+
+```bash
+stemtrace demo --onnx stemtrace/weights/sylva_omni_lite_v14_int8.onnx --device cpu
+stemtrace demo --json --out ./demo_json
+```
+
+For compressed `.laz` and `.copc.laz` input, install with `pip install -e ".[all]"` instead; `.[onnx]` alone does not include the `lazrs` decoder.
 
 ## What it fixes
 
@@ -43,6 +64,9 @@ For compressed `.laz` and `.copc.laz` input, install with `pip install -e ".[all
 | A single height looks too certain | Reports a calibrated 95% interval adapted to slope and lower-trunk visibility | **88.7% exact coverage**, **92.5% within ±1.5 m**, and **3.48 m median interval width** |
 | Dense crowns merge together | Uses 3D semantic and instance predictions rather than a flat canopy raster alone | **DetF1@50 0.5688**, **Wood IoU 0.4621**, and **mIoU 0.7762** on 29 unseen FOR-instanceV2 test plots |
 | Re-flights disagree | Combines repeat surveys and checks whether their uncertainty intervals overlap | **1.85 m median absolute difference**, **2.23 m mean absolute difference**, and **8/8 interval overlaps** |
+| ALS heights need a terrestrial check | Compares airborne estimates with terrestrial LiDAR at Weiser (**n=45**) | **0.193 m RMSE**, **100% CI95 coverage**, and **1.84 m median interval width** |
+| Urban classes must transfer without retaining training data | Runs a zero-retention DALES-2 semantic transfer check | **OA = 97.66%**, **mIoU = 0.7078**; rare-class limitations below |
+| Large areas need faster inference | Supports H100 execution as well as CPU | **662,378 pts/s**, or **39.86 s/km²** (about **39.9 s/km²**) |
 
 These are benchmark-specific results, not a promise of equal accuracy on every sensor or forest. See the [external benchmark details](docs/cleanroom_benchmarks_v14.md) and [full comparison report](docs/SOTA_SWEEP_SCORECARD_V14.md).
 
@@ -75,7 +99,10 @@ stemtrace calibrate \
 ### Python
 
 ```python
-from stemtrace import run_scan_v14, run_tallest_tree
+from stemtrace import run_demo, run_scan_v14, run_tallest_tree
+
+demo = run_demo()
+print(demo["n_trees"], demo["n_rejected_structures"])  # 3, 2
 
 tallest = run_tallest_tree(
     "forest.laz",
@@ -159,9 +186,9 @@ All **81/81** Coastal BC LiDAR candidates originally estimated at 85 m or taller
 
 - **Dense terrestrial and mobile understory:** BlueCat zero-shot detection F1 is **0.2133**, well behind models supervised directly on comparable plots. Use local fine-tuning and field checks in dense understory.
 - **Occluded cliff bases:** missing ground and lower-trunk returns can leave ambiguous roots and wide intervals. Treat those estimates as leads for review, not survey-grade measurements.
-- **Very tall, narrow crowns:** in **3/57** isolated 85–91 m spire cases, the small ONNX model assigned partial Tower probability to the tip. Adjacent foliage still traced correctly in all three cases.
-- **Rare urban objects:** zero-retention urban transfer is weaker for Trucks (**0.2104 IoU**) and Fences (**0.4055 IoU**) than for Buildings and Powerlines. Dedicated urban mapping needs domain-specific validation.
-- **Large-area runtime:** a 40,000-point crop takes about **2.95 s on an 8-vCPU AMD EPYC server** and **6.8–7.2 s on a local laptop CPU**. Use GPU inference or physics-only mode for very large jobs.
+- **Large-area runtime:** a 40,000-point crop takes about **2.95 s on an 8-vCPU AMD EPYC server** and **6.8–7.2 s on a local laptop CPU**. The measured H100 rate is **662,378 pts/s (39.86 s/km², about 39.9 s/km²)**; use GPU inference or physics-only mode for very large jobs.
+- **Very tall, narrow crowns:** in **3/57** isolated 85–91 m spire cases, including **Registry #1351**, the **31 MiB distilled Lite ONNX** assigned partial Tower probability to the tip. Adjacent foliage still traced correctly in all three cases.
+- **Rare urban objects:** zero-retention DALES-2 transfer is weaker for Trucks (**0.2104 IoU**) and Fences (**0.4055 IoU**) than for Buildings (**0.9674 IoU**) and Powerlines (**0.9408 IoU**). Dedicated urban mapping needs domain-specific validation.
 
 ## Training and replication
 
@@ -184,11 +211,19 @@ Training used **37,165 public LiDAR tiles**, spatially audited at least **5.09 k
 | `sylva_omni_lite_v14_int8.onnx` | 9.66 MiB (10.13 MB) | Quantized model with **98.16%** semantic agreement on a 40,000-point forest crop and **99.27%** on five validation crops |
 | `normalized_cqr_v14.json` | 1.6 KB | Six-stratum uncertainty calibration |
 
-These files ship in [`stemtrace/weights/`](stemtrace/weights/). Full PyTorch checkpoints are attached to [release v2.0.0](https://github.com/pauljones0/stemtrace/releases/tag/v2.0.0).
+These files ship in [`stemtrace/weights/`](stemtrace/weights/). Full PyTorch checkpoints are attached to [release v2.0.0](https://github.com/pauljones0/stemtrace/releases/tag/v2.0.0):
+
+| Release checkpoint | Size |
+|---|---:|
+| `sylva_omni_base_v14.pt` | 186 MiB |
+| `sylva_omni_ssl_encoder_v14.pt` | 304 MiB |
+| `cliff_adapter_v14.pt` | 416 KB |
+| `spline_flow_v14.pt` | 4.1 MiB (4.32 MB) |
+| `sylva_omni_lite_v14.pt` | 30 MiB (29.49 MiB) |
 
 ## Tests and reproducibility
 
-**45/45 standalone tests pass (46/46 with the optional local Weiser fixture).** The public checkout discovers 46 tests: 45 pass and one skips because the optional local Weiser crop is not bundled.
+**48/48 standalone tests pass (49/49 with the optional local Weiser fixture).** The public checkout discovers 49 tests: 48 pass and one skips because the optional local Weiser crop is not bundled.
 
 ```bash
 python -m unittest -v stemtrace.tests.test_demo_cli
@@ -196,7 +231,7 @@ python -m unittest -v stemtrace.tests.test_cli_e2e
 stemtrace bench
 ```
 
-The demo test runs the actual bundled scene through the actual CLI and checks its tree, intervals, rejected structures, output files, and interactive report.
+The demo tests run the default `stemtrace demo` command and the quantized-model/JSON options through the actual CLI. They verify all three trees and their intervals, both rejected structures, valid WGS84 transforms, byte-for-byte scene regeneration, wheel-style fallback generation, output files, XSS escaping, pagination, null handling, and interactive report controls.
 
 ## License and commercial-safe provenance
 

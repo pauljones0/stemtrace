@@ -39,6 +39,13 @@ def run_scan_v14(*args, **kwargs):
     return _run_scan(*args, **kwargs)
 
 
+def run_demo(*args, **kwargs):
+    """Run the deterministic offline three-tree synthetic showcase."""
+    from stemtrace.demo import run_demo as _run_demo
+
+    return _run_demo(*args, **kwargs)
+
+
 __all__ = [
     '__version__',
     'build_conical_beer_lambert_v11',
@@ -46,6 +53,7 @@ __all__ = [
     'run_tallest_tree',
     'run_scan_v13',
     'run_scan_v14',
+    'run_demo',
     'solve_tile_mutual_exclusion_v11',
     'trace_crop_with_neighbors_v11',
     'trace_stem_v11',

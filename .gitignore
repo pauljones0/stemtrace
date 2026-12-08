@@ -10,6 +10,7 @@ dist/
 .venv/
 .pytest_cache/
 outputs/
+stemtrace_demo_output/
 *.laz
 *.las
 *.copc.laz

@@ -75,6 +75,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_demo = sub.add_parser('demo', help='Run the bundled offline steep-cliff scene and openable QA deliverables.')
     p_demo.add_argument('--out', default='stemtrace_demo_output', help='Output directory (default: ./stemtrace_demo_output).')
+    p_demo.add_argument('--json', action='store_true', help='Print the complete run summary as JSON instead of the human summary.')
+    p_demo.add_argument('--onnx', default=None, help='Explicit SylvaOmni-v2 ONNX weights path, including the quantized Lite model.')
+    p_demo.add_argument('--device', default='cpu', choices=('cpu', 'cuda', 'auto'), help='Inference device (default: cpu).')
 
     p_tall = sub.add_parser('tallest', help='Identify the tallest verified real tree while rejecting anthropogenic fake-tree structures.')
     p_tall.add_argument('input', help='Input point cloud path (.las, .laz, .copc.laz, .npz) or directory of tiles.')
@@ -184,8 +187,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == 'demo':
         from stemtrace.demo import format_demo_summary, run_demo
 
-        summary = run_demo(args.out)
-        print(format_demo_summary(summary, args.out))
+        summary = run_demo(args.out, onnx_path=args.onnx, device=args.device)
+        print(json.dumps(summary, indent=2) if args.json else format_demo_summary(summary, args.out))
         return 0
 
     if args.command == 'tallest':
