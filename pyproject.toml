@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stemtrace"
-version = "2.0.0"
-description = "SylvaOmni-v2 10-class + Panoptic 3D LiDAR tree & structure tomography, drop-in tallest verified tree discovery, streaming LAS/LAZ/COPC tiling, multi-epoch ray fusion, and calibrated Mondrian CQR uncertainty."
+version = "3.0.0"
+description = "SylvaOmni-v3 multi-task 3D LiDAR tree & structure tomography: conifer/broadleaf species, RANSAC DBH & AGB/carbon allometry, isolated crown metrics, single-pass floating-noise veto, emergent-spire guard, streaming LAS/LAZ/COPC tiling, and conformal CQR uncertainty."
 readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "Paul Jones"}]

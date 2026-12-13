@@ -215,6 +215,11 @@ def adapt_omni_preds_for_fusion_v14(
     }
     if sem10_p is not None:
         out['sem10_probs'] = sem10_p
+    if raw_pred.get('has_v3_traits') or 'species_probs' in raw_pred:
+        out['has_v3_traits'] = True
+        for k in ('species_probs', 'dbh_cm_pt', 'dbh_sigma_cm_pt', 'crown_eq_diam_m_pt', 'crown_area_m2_pt'):
+            if k in raw_pred and raw_pred[k] is not None:
+                out[k] = np.asarray(raw_pred[k], dtype=np.float64)
     return out
 
 

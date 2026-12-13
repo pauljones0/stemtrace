@@ -93,11 +93,41 @@ CSV_COLUMNS = [
     'apex_lat',
     'root_lon',
     'root_lat',
+    'species_class',
+    'species_prob_conifer',
+    'species_prob_broadleaf',
+    'dbh_cm',
+    'dbh_ci95_lo_cm',
+    'dbh_ci95_hi_cm',
+    'dbh_sigma_cm',
+    'dbh_source',
+    'dbh_ransac_valid',
+    'crown_eq_diam_m',
+    'crown_max_span_m',
+    'crown_area_m2',
+    'crown_volume_m3',
+    'crown_base_height_m',
+    'agb_kg',
+    'agb_ci95_lo_kg',
+    'agb_ci95_hi_kg',
+    'carbon_kg',
+    'carbon_ci95_lo_kg',
+    'carbon_ci95_hi_kg',
+    'spire_guard_rescued',
 ]
 
 
 def _tree_attr_dict(rec: dict[str, Any]) -> dict[str, Any]:
     ci = rec.get('posterior_height_ci95_m', [0.0, 0.0])
+    dbh_ci = rec.get('dbh_ci95_cm', [0.0, 0.0])
+    if not isinstance(dbh_ci, (list, tuple)) or len(dbh_ci) < 2:
+        dbh_ci = [0.0, 0.0]
+    agb_ci = rec.get('agb_ci95_kg', [0.0, 0.0])
+    if not isinstance(agb_ci, (list, tuple)) or len(agb_ci) < 2:
+        agb_ci = [0.0, 0.0]
+    car_ci = rec.get('carbon_ci95_kg', [0.0, 0.0])
+    if not isinstance(car_ci, (list, tuple)) or len(car_ci) < 2:
+        car_ci = [0.0, 0.0]
     axy = rec.get('apex_xy', [0.0, 0.0])
     rxy = rec.get('root_xy', axy)
     gdiag = rec.get('graph_diag', {})
@@ -157,6 +187,27 @@ def _tree_attr_dict(rec: dict[str, Any]) -> dict[str, Any]:
         'apex_lat': rec.get('apex_lat', ''),
         'root_lon': rec.get('root_lon', ''),
         'root_lat': rec.get('root_lat', ''),
+        'species_class': str(rec.get('species_class', 'unknown')),
+        'species_prob_conifer': round(float(rec.get('species_prob_conifer', 0.5)), 4),
+        'species_prob_broadleaf': round(float(rec.get('species_prob_broadleaf', 0.5)), 4),
+        'dbh_cm': round(float(rec.get('dbh_cm', 0.0)), 2),
+        'dbh_ci95_lo_cm': round(float(dbh_ci[0]), 2),
+        'dbh_ci95_hi_cm': round(float(dbh_ci[1]), 2),
+        'dbh_sigma_cm': round(float(rec.get('dbh_sigma_cm', 0.0)), 2),
+        'dbh_source': str(rec.get('dbh_source', '')),
+        'dbh_ransac_valid': int(bool(rec.get('dbh_ransac_valid', False))),
+        'crown_eq_diam_m': round(float(rec.get('crown_eq_diam_m', 0.0)), 2),
+        'crown_max_span_m': round(float(rec.get('crown_max_span_m', 0.0)), 2),
+        'crown_area_m2': round(float(rec.get('crown_area_m2', 0.0)), 2),
+        'crown_volume_m3': round(float(rec.get('crown_volume_m3', 0.0)), 1),
+        'crown_base_height_m': round(float(rec.get('crown_base_height_m', 0.0)), 2),
+        'agb_kg': round(float(rec.get('agb_kg', 0.0)), 1),
+        'agb_ci95_lo_kg': round(float(agb_ci[0]), 1),
+        'agb_ci95_hi_kg': round(float(agb_ci[1]), 1),
+        'carbon_kg': round(float(rec.get('carbon_kg', 0.0)), 1),
+        'carbon_ci95_lo_kg': round(float(car_ci[0]), 1),
+        'carbon_ci95_hi_kg': round(float(car_ci[1]), 1),
+        'spire_guard_rescued': int(bool(rec.get('spire_guard_rescued', False))),
     }
 
 
@@ -291,16 +342,18 @@ def write_geopackage(
             'apex_x_m REAL, apex_y_m REAL, apex_z_m REAL, root_x_m REAL, root_y_m REAL, root_gz_m REAL, '
             'ci95_lo_m REAL, ci95_hi_m REAL, ci95_width_m REAL, sigma_phys_m REAL, sigma_dtm_m REAL, '
             'slope_deg REAL, lean_m REAL, lean_deg REAL, p_record_ge95m REAL, bayesian_eig_score REAL, '
-            'n_stem_hits INTEGER, n_passes INTEGER, verdict TEXT, changed_by_graph INTEGER, ptv3_used INTEGER'
+            'n_stem_hits INTEGER, n_passes INTEGER, verdict TEXT, changed_by_graph INTEGER, ptv3_used INTEGER, '
+            'species_class TEXT, dbh_cm REAL, crown_eq_diam_m REAL, crown_area_m2 REAL, agb_kg REAL, carbon_kg REAL'
         )
         insert_cols = (
             'geom, tree_id, tile_id, height_m, height_raw_m, h_high_side_m, h_low_side_m, tip_bias_m, '
             'apex_x_m, apex_y_m, apex_z_m, root_x_m, root_y_m, root_gz_m, '
             'ci95_lo_m, ci95_hi_m, ci95_width_m, sigma_phys_m, sigma_dtm_m, '
             'slope_deg, lean_m, lean_deg, p_record_ge95m, bayesian_eig_score, '
-            'n_stem_hits, n_passes, verdict, changed_by_graph, ptv3_used'
+            'n_stem_hits, n_passes, verdict, changed_by_graph, ptv3_used, '
+            'species_class, dbh_cm, crown_eq_diam_m, crown_area_m2, agb_kg, carbon_kg'
         )
-        placeholders = ','.join(['?'] * 29)
+        placeholders = ','.join(['?'] * 35)
         layers = [
             ('trees_apices', 'POINT', 1),
             ('trees_bases', 'POINT', 1),
@@ -336,6 +389,7 @@ def write_geopackage(
                     a['ci95_lo_m'], a['ci95_hi_m'], a['ci95_width_m'], a['sigma_phys_m'], a['sigma_dtm_m'],
                     a['slope_deg'], a['lean_m'], a['lean_deg'], a['p_record_ge95m'], a['bayesian_eig_score'],
                     a['n_stem_hits'], a['n_passes'], a['verdict'], a['changed_by_graph'], a['ptv3_used'],
+                    a['species_class'], a['dbh_cm'], a['crown_eq_diam_m'], a['crown_area_m2'], a['agb_kg'], a['carbon_kg'],
                 ))
 
             if rows_to_insert:
@@ -424,6 +478,10 @@ def write_geojson(
                 'ci95_lo_m', 'ci95_hi_m', 'ci95_width_m', 'sigma_phys_m', 'sigma_dtm_m',
                 'slope_deg', 'lean_m', 'lean_deg', 'traced_stem_arc_length_m', 'traced_max_bow_m',
                 'stem_observability_score', 'p_record_ge95m', 'bayesian_eig_score', 'verdict', 'changed_by_graph',
+                'species_class', 'species_prob_conifer', 'species_prob_broadleaf',
+                'dbh_cm', 'dbh_ci95_lo_cm', 'dbh_ci95_hi_cm', 'dbh_source',
+                'crown_eq_diam_m', 'crown_area_m2', 'crown_volume_m3', 'crown_base_height_m',
+                'agb_kg', 'carbon_kg', 'spire_guard_rescued',
             )
         }
         geoms = [
@@ -555,8 +613,13 @@ def write_parquet(
         'lean_m', 'lean_deg', 'traced_stem_arc_length_m', 'traced_max_bow_m',
         'plumb_refutation_log_bf', 'stem_observability_score', 'p_record_ge95m',
         'p_record_ge90m', 'bayesian_eig_score', 'apex_lon', 'apex_lat', 'root_lon', 'root_lat',
+        'species_prob_conifer', 'species_prob_broadleaf', 'dbh_cm', 'dbh_ci95_lo_cm',
+        'dbh_ci95_hi_cm', 'dbh_sigma_cm', 'crown_eq_diam_m', 'crown_max_span_m',
+        'crown_area_m2', 'crown_volume_m3', 'crown_base_height_m', 'agb_kg',
+        'agb_ci95_lo_kg', 'agb_ci95_hi_kg', 'carbon_kg', 'carbon_ci95_lo_kg',
+        'carbon_ci95_hi_kg',
     }
-    int_cols = {'n_stem_hits', 'n_passes', 'n_epochs', 'changed_by_graph', 'ptv3_used'}
+    int_cols = {'n_stem_hits', 'n_passes', 'n_epochs', 'changed_by_graph', 'ptv3_used', 'dbh_ransac_valid', 'spire_guard_rescued'}
 
     arrays = []
     fields = []
@@ -764,6 +827,10 @@ def write_qa_html(
     img_b64 = _render_qa_preview_png_b64(chm_grid, trees, xmin, ymin, xmax, ymax, structures)
 
     n_trees = len(trees)
+    has_v3 = any(
+        float(t.get('dbh_cm') or 0.0) > 0.0 or str(t.get('species_class') or '') in ('conifer', 'broadleaf')
+        for t in trees
+    )
     heights = np.array([float(t.get('height_m', 0.0)) for t in trees], dtype=np.float64) if n_trees else np.zeros(1)
     ciws = np.array([float(t.get('posterior_height_ci95_width_m', 0.0)) for t in trees], dtype=np.float64) if n_trees else np.zeros(1)
     slopes = np.array([float(t.get('slope_deg', 0.0)) for t in trees], dtype=np.float64) if n_trees else np.zeros(1)
@@ -775,12 +842,16 @@ def write_qa_html(
 
     if tallest is not None:
         top = _tree_attr_dict(tallest)
+        v3_hero_line = (
+            f"\n      <p>Species: {html.escape(top['species_class'])} &middot; DBH {top['dbh_cm']:.1f} cm &middot; Crown {top['crown_eq_diam_m']:.1f} m &middot; AGB {top['agb_kg']:.0f} kg</p>"
+            if has_v3 else ''
+        )
         tallest_html = f"""
     <div class="hero-copy">
       <div class="eyebrow">Tallest verified tree</div>
       <div class="hero-height">{top['height_m']:.2f}<span> m</span></div>
       <p><strong>{html.escape(top['tree_id'])}</strong> &middot; 95% interval [{top['ci95_lo_m']:.2f}, {top['ci95_hi_m']:.2f}] m</p>
-      <p>Slope {top['slope_deg']:.1f}&deg; &middot; Lean {top['lean_deg']:.1f}&deg; &middot; {html.escape(top['verdict'].replace('_', ' '))}</p>
+      <p>Slope {top['slope_deg']:.1f}&deg; &middot; Lean {top['lean_deg']:.1f}&deg; &middot; {html.escape(top['verdict'].replace('_', ' '))}</p>{v3_hero_line}
     </div>"""
     else:
         tallest_html = '<div class="hero-copy"><div class="eyebrow">Tallest verified tree</div><p>No tree passed the current filters.</p></div>'
@@ -788,15 +859,32 @@ def write_qa_html(
     rows_html = []
     for rec in sorted(trees, key=lambda r: -float(r.get('height_m', 0.0)))[:250]:
         a = _tree_attr_dict(rec)
-        search_text = html.escape(f"{a['tree_id']} {a['verdict']} {a['verdict'].replace('_', ' ')}".lower(), quote=True)
+        search_raw = f"{a['tree_id']} {a['verdict']} {a['verdict'].replace('_', ' ')}"
+        if has_v3:
+            search_raw = f"{search_raw} {a['species_class']}"
+        search_text = html.escape(search_raw.lower(), quote=True)
+        v3_attrs = (
+            f' data-species="{html.escape(a["species_class"], quote=True)}" '
+            f'data-dbh="{a["dbh_cm"]:.2f}" data-crown="{a["crown_eq_diam_m"]:.2f}" '
+            f'data-agb="{a["agb_kg"]:.1f}"'
+            if has_v3 else ''
+        )
+        v3_cells = (
+            f"<td>{html.escape(a['species_class'])}</td>"
+            f"<td class=\"numeric\">{a['dbh_cm']:.1f}</td>"
+            f"<td class=\"numeric\">{a['crown_eq_diam_m']:.1f}</td>"
+            f"<td class=\"numeric\">{a['agb_kg']:.0f}</td>"
+            if has_v3 else ''
+        )
         rows_html.append(
             f'<tr data-tree-row data-tree-id="{html.escape(a["tree_id"], quote=True)}" '
             f'data-height="{a["height_m"]:.4f}" data-ci-width="{a["ci95_width_m"]:.4f}" '
             f'data-slope="{a["slope_deg"]:.3f}" data-lean="{a["lean_deg"]:.3f}" '
             f'data-priority="{a["bayesian_eig_score"]:.4f}" data-ground-sigma="{a["sigma_dtm_m"]:.4f}" '
-            f'data-assessment="{html.escape(a["verdict"], quote=True)}" data-search="{search_text}">'
+            f'data-assessment="{html.escape(a["verdict"], quote=True)}"{v3_attrs} data-search="{search_text}">'
             f"<td><strong>{html.escape(a['tree_id'])}</strong></td>"
             f"<td class=\"numeric\">{a['height_m']:.2f}</td>"
+            f"{v3_cells}"
             f"<td class=\"numeric\">[{a['ci95_lo_m']:.2f}, {a['ci95_hi_m']:.2f}]</td>"
             f"<td class=\"numeric\">{a['ci95_width_m']:.2f}</td>"
             f"<td class=\"numeric\">{a['slope_deg']:.1f}&deg;</td>"
@@ -832,6 +920,14 @@ def write_qa_html(
     loaded_note = f' (top {len(rows_html)} loaded)' if n_trees > len(rows_html) else ''
     initial_tree_count = f'{len(rows_html)} of {n_trees} shown{loaded_note}'
 
+    v3_headers = (
+        '\n          <th aria-sort="none"><button class="sort-button" type="button" data-sort="species">Species</button></th>'
+        '\n          <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="dbh">DBH (cm)</button></th>'
+        '\n          <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="crown">Crown (m)</button></th>'
+        '\n          <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="agb">AGB (kg)</button></th>'
+        if has_v3 else ''
+    )
+    empty_colspan = 13 if has_v3 else 9
     doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -933,7 +1029,7 @@ def write_qa_html(
       <table>
         <thead><tr>
           <th aria-sort="none"><button class="sort-button" type="button" data-sort="tree-id">Tree ID</button></th>
-          <th class="numeric" aria-sort="descending"><button class="sort-button" type="button" data-sort="height">Height (m)</button></th>
+          <th class="numeric" aria-sort="descending"><button class="sort-button" type="button" data-sort="height">Height (m)</button></th>{v3_headers}
           <th class="numeric">95% interval (m)</th>
           <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="ci-width">Interval width (m)</button></th>
           <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="slope">Slope (degrees)</button></th>
@@ -942,7 +1038,7 @@ def write_qa_html(
           <th class="numeric" aria-sort="none"><button class="sort-button" type="button" data-sort="ground-sigma">Ground uncertainty (m)</button></th>
           <th aria-sort="none"><button class="sort-button" type="button" data-sort="assessment">Trace assessment</button></th>
         </tr></thead>
-        <tbody data-tree-body>{''.join(rows_html) if rows_html else '<tr><td colspan="9">No trees detected above height threshold.</td></tr>'}</tbody>
+        <tbody data-tree-body>{''.join(rows_html) if rows_html else f'<tr><td colspan="{empty_colspan}">No trees detected above height threshold.</td></tr>'}</tbody>
       </table>
     </div>
     <p id="no-tree-matches" class="note" hidden>No trees match the current search and filter.</p>
@@ -980,7 +1076,7 @@ def write_qa_html(
       empty.hidden = rows.length === 0 || visible !== 0;
     }};
     const applySort = (key) => {{
-      const textColumn = key === 'tree-id' || key === 'assessment';
+      const textColumn = key === 'tree-id' || key === 'assessment' || key === 'species';
       sortAscending = sortKey === key ? !sortAscending : textColumn;
       sortKey = key;
       rows.sort((left, right) => {{

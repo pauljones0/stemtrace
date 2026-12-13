@@ -289,6 +289,136 @@ class TestV15Core(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(out['stem_xy'])))
         self.assertTrue(np.all(np.isfinite(out['apex_xyz'])))
 
+    def test_noise_veto_preserves_single_pass_high_cbh_conifer(self) -> None:
+        rng = np.random.default_rng(1506)
+        n_gnd = 200
+        g_xyz = np.column_stack((
+            rng.uniform(-12.0, 12.0, n_gnd),
+            rng.uniform(-12.0, 12.0, n_gnd),
+            rng.normal(0.0, 0.05, n_gnd),
+        ))
+        n_shrub = 40
+        s_xyz = np.column_stack((
+            rng.uniform(-3.0, 3.0, n_shrub),
+            rng.uniform(-3.0, 3.0, n_shrub),
+            rng.uniform(1.0, 2.0, n_shrub),
+        ))
+        n_crown = 140
+        fz = rng.uniform(11.0, 34.0, n_crown)
+        rr = 3.5 * np.sqrt(rng.random(n_crown))
+        th = rng.uniform(-np.pi, np.pi, n_crown)
+        c_xyz = np.column_stack((rr * np.cos(th), rr * np.sin(th), fz))
+
+        pts = np.vstack((g_xyz, s_xyz, c_xyz))
+        cls = np.concatenate((
+            np.full(n_gnd, 2, dtype=np.int32),
+            np.full(n_shrub + n_crown, 1, dtype=np.int32),
+        ))
+        fl = np.ones(len(pts), dtype=np.int64)
+        gt = np.concatenate((
+            np.linspace(10.0, 11.0, n_gnd),
+            np.linspace(11.0, 11.15, n_shrub + n_crown),
+        ))
+
+        res = filter_floating_aerial_noise_v15(pts, asprs_cls=cls, flightline_id=fl, gps_time=gt)
+        self.assertEqual(res['stats']['n_flagged'], 0)
+        self.assertTrue(bool(res['clean_mask'].all()))
+
+    def test_predict_omni_tile_subsampled_handles_bool_has_v3_traits(self) -> None:
+        from stemtrace.models.inference import predict_omni_tile, predict_omni_tile_v14
+
+        class _FakeV3Runner:
+            def predict_crop(self, pts_rel, phys, flags, ap_rel, **kwargs):
+                m = len(pts_rel)
+                sem10 = np.zeros((m, 10), dtype=np.float32)
+                sem10[:, 2] = 0.90
+                sem10[:, 1] = 0.10
+                return {
+                    'sem10_probs': sem10,
+                    'sem9_probs': sem10[:, :9].copy(),
+                    'inst_prob': np.full(m, 0.85, dtype=np.float32),
+                    'seed_prob': np.full(m, 0.50, dtype=np.float32),
+                    'center_off_xyz': np.zeros((m, 3), dtype=np.float32),
+                    'emb16': np.ones((m, 16), dtype=np.float32) / 4.0,
+                    'stem_xy': np.zeros((m, 2), dtype=np.float32),
+                    'base_xy': np.zeros((m, 2), dtype=np.float32),
+                    'apex_xyz': np.tile(np.asarray(ap_rel, dtype=np.float32), (m, 1)),
+                    'has_v3_traits': True,
+                    'species_probs': np.tile(np.array([0.85, 0.15], dtype=np.float32), (m, 1)),
+                    'dbh_cm_pt': np.full(m, 58.0, dtype=np.float32),
+                    'dbh_sigma_cm_pt': np.full(m, 6.0, dtype=np.float32),
+                    'crown_eq_diam_m_pt': np.full(m, 9.2, dtype=np.float32),
+                    'crown_area_m2_pt': np.full(m, 66.5, dtype=np.float32),
+                }
+
+        n = 150
+        rng = np.random.default_rng(1507)
+        pts = rng.uniform(-5.0, 5.0, (n, 3)).astype(np.float32)
+        phys = np.tile(np.array([1.0, 0.25, 1.0, 0.4, 0.5, 0.0, 1.0], dtype=np.float32), (n, 1))
+        flags = np.array([1.0, 1.0], dtype=np.float32)
+
+        runner = _FakeV3Runner()
+        out14 = predict_omni_tile_v14(pts, phys, flags, has_prompt=0.0, runner=runner, max_pts=100)
+        self.assertIs(out14['has_v3_traits'], True)
+        self.assertEqual(len(out14['species_probs']), n)
+        self.assertEqual(len(out14['dbh_cm_pt']), n)
+        self.assertEqual(len(out14['crown_eq_diam_m_pt']), n)
+
+        out13 = predict_omni_tile(pts, phys, flags, has_prompt=0.0, runner=runner, max_pts=100)
+        self.assertIs(out13['has_v3_traits'], True)
+        self.assertEqual(len(out13['species_probs']), n)
+
+    def test_v3_neural_trait_aggregation_and_fusion(self) -> None:
+        from stemtrace.physics.dl_fusion_v14 import adapt_omni_preds_for_fusion_v14
+        from stemtrace.pipeline import _enrich_tree_v3_traits
+
+        rng = np.random.default_rng(1508)
+        n = 240
+        pts = np.column_stack((
+            rng.normal(0.0, 2.2, n),
+            rng.normal(0.0, 2.2, n),
+            rng.uniform(4.0, 35.5, n),
+        ))
+        sem10 = np.zeros((n, 10), dtype=np.float64)
+        sem10[:, 2] = 0.85
+        sem10[:, 1] = 0.15
+        raw_pred = {
+            'sem10_probs': sem10,
+            'stem_xy': np.zeros((n, 2), dtype=np.float64),
+            'base_xy': np.zeros((n, 2), dtype=np.float64),
+            'apex_xyz': np.tile(np.array([[0.0, 0.0, 36.0]]), (n, 1)),
+            'emb16': np.ones((n, 16), dtype=np.float64) / 4.0,
+            'inst_prob': np.full(n, 0.90, dtype=np.float64),
+            'seed_prob': np.full(n, 0.60, dtype=np.float64),
+            'has_v3_traits': True,
+            'species_probs': np.tile(np.array([[0.88, 0.12]]), (n, 1)),
+            'dbh_cm_pt': np.full(n, 62.0, dtype=np.float64),
+            'dbh_sigma_cm_pt': np.full(n, 7.0, dtype=np.float64),
+            'crown_eq_diam_m_pt': np.full(n, 9.5, dtype=np.float64),
+            'crown_area_m2_pt': np.full(n, 70.9, dtype=np.float64),
+        }
+        adapted = adapt_omni_preds_for_fusion_v14(
+            raw_pred,
+            raw_xyz=pts,
+            pts_metric=pts,
+            apex_metric=np.array([0.0, 0.0, 36.0]),
+        )
+        self.assertTrue(adapted['has_v3_traits'])
+        sp_c = np.column_stack((pts, np.ones((n, 5), dtype=np.float64)))
+        res_i = {'root_xy': [0.0, 0.0], 'root_gz_m': 0.0, 'height_m': 36.0}
+        _enrich_tree_v3_traits(res_i, sp_c, adapted, (0.0, 0.0), 36.0)
+        res_i.pop('_v3_bio_ctx', None)
+
+        self.assertEqual(res_i['species_class'], 'conifer')
+        self.assertGreater(res_i['species_prob_conifer'], 0.80)
+        self.assertIn('neural_head', res_i['dbh_source'])
+        self.assertLessEqual(res_i['dbh_ci95_cm'][0], res_i['dbh_cm'])
+        self.assertLessEqual(res_i['dbh_cm'], res_i['dbh_ci95_cm'][1])
+        self.assertLessEqual(res_i['agb_ci95_kg'][0], res_i['agb_kg'])
+        self.assertLessEqual(res_i['agb_kg'], res_i['agb_ci95_kg'][1])
+        self.assertLessEqual(res_i['carbon_ci95_kg'][0], res_i['carbon_kg'])
+        self.assertLessEqual(res_i['carbon_kg'], res_i['carbon_ci95_kg'][1])
+
 
 if __name__ == '__main__':
     unittest.main()

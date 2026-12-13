@@ -24,6 +24,7 @@ from stemtrace.io.las_reader import (
 from stemtrace.models.onnx_runtime import (
     SylvaOmniLiteOnnxRunner,
     SylvaOmniLiteV14OnnxRunner,
+    SylvaOmniLiteV15OnnxRunner,
     SylvaPTv3OnnxRunner,
     default_cqr_json_path,
     default_cqr_v13_json_path,
@@ -31,13 +32,21 @@ from stemtrace.models.onnx_runtime import (
     default_lite_onnx_path,
     default_lite_v13_onnx_path,
     default_lite_v14_onnx_path,
+    default_lite_v15_int8_onnx_path,
+    default_lite_v15_onnx_path,
 )
 from stemtrace.physics.conformal_cqr_v13 import apply_normalized_cqr_v13, fuse_multiepoch_fisher_v13
 from stemtrace.physics.conformal_cqr_v14 import apply_normalized_cqr_v14, fuse_multiepoch_fisher_v14
+from stemtrace.physics.crown_metrics_v15 import extract_crown_metrics_v15
+from stemtrace.physics.dbh_biomass_v15 import (
+    estimate_dbh_and_biomass_v15,
+    fit_bole_dbh_ransac_v15,
+)
 from stemtrace.physics.dl_fusion_v12 import adapt_sylva_preds_for_fusion_v12
 from stemtrace.physics.dl_fusion_v13 import adapt_omni_preds_for_fusion_v13
 from stemtrace.physics.dl_fusion_v14 import adapt_omni_preds_for_fusion_v14
 from stemtrace.physics.multi_epoch_fusion_v12 import build_joint_multiepoch_volume_v12
+from stemtrace.physics.noise_veto_v15 import filter_floating_aerial_noise_v15
 from stemtrace.physics.stem_tracer_v12 import trace_stem_v12
 from stemtrace.physics.stem_tracer_v13 import (
     extract_rejected_structures_v13,
@@ -48,8 +57,8 @@ from stemtrace.physics.stem_tracer_v14 import (
     extract_rejected_structures_v14,
     trace_multiepoch_pair_v14,
     trace_stem_v14,
-    verify_tallest_tree_v14,
 )
+from stemtrace.physics.stem_tracer_v15 import verify_tallest_tree_v15
 from stemtrace.io.writers import (
     write_csv,
     write_geojson,
@@ -249,8 +258,204 @@ def _build_onnx_crop_features(sp_c: np.ndarray, inten_pct: np.ndarray) -> tuple[
     return phys, np.array([has_r, has_i], dtype=np.float32)
 
 
+def _weighted_median_np(vals: np.ndarray, weights: np.ndarray) -> float | None:
+    """Compute weighted median over strictly positive finite values."""
+    v = np.asarray(vals, dtype=np.float64)
+    w = np.asarray(weights, dtype=np.float64)
+    ok = np.isfinite(v) & np.isfinite(w) & (v > 0.0) & (w > 0.0)
+    if not ok.any():
+        return None
+    v_ok, w_ok = v[ok], w[ok]
+    order = np.argsort(v_ok, kind='stable')
+    v_s, w_s = v_ok[order], w_ok[order]
+    cw = np.cumsum(w_s)
+    if cw[-1] <= 0.0:
+        return None
+    idx = min(int(np.searchsorted(cw, 0.5 * cw[-1], side='left')), len(v_s) - 1)
+    return float(v_s[idx])
+
+
+def _aggregate_v3_neural_traits(
+    tree_preds: dict[str, Any] | None,
+    apex_xy: tuple[float, float],
+    crown_r_m: float,
+) -> dict[str, Any]:
+    """Pool per-point v3 neural species, DBH, and crown predictions over the isolated target tree."""
+    defaults: dict[str, Any] = {
+        'species_class': 'unknown',
+        'species_cls_id': -1,
+        'species_prob_conifer': 0.5,
+        'species_prob_broadleaf': 0.5,
+        'neural_dbh_cm': None,
+        'neural_dbh_sigma_cm': None,
+        'neural_crown_eq_diam_m': None,
+    }
+    if tree_preds is None or not tree_preds.get('has_v3_traits') or 'raw_xyz' not in tree_preds:
+        return defaults
+
+    pts = np.asarray(tree_preds['raw_xyz'], dtype=np.float64)[:, :3]
+    n = len(pts)
+    if n == 0:
+        return defaults
+
+    is_nt = (
+        np.asarray(tree_preds['is_nontree'], dtype=bool)
+        if 'is_nontree' in tree_preds
+        else np.zeros(n, dtype=bool)
+    )
+    if 'pred_cls10' in tree_preds:
+        pred_cls = np.asarray(tree_preds['pred_cls10'], dtype=np.int32)
+    elif 'pred_cls9' in tree_preds:
+        pred_cls = np.asarray(tree_preds['pred_cls9'], dtype=np.int32)
+    else:
+        pred_cls = np.where(np.asarray(tree_preds.get('p_ground', np.zeros(n)), dtype=np.float64) >= 0.5, 0, 2).astype(np.int32)
+    p_pan = np.asarray(tree_preds.get('p_panoptic', tree_preds.get('p_inst', np.ones(n))), dtype=np.float64)
+    p_tree = np.clip(
+        np.asarray(tree_preds['p_wood'], dtype=np.float64) + np.asarray(tree_preds['p_leaf'], dtype=np.float64),
+        0.0,
+        1.0,
+    )
+    r_xy = np.hypot(pts[:, 0] - float(apex_xy[0]), pts[:, 1] - float(apex_xy[1]))
+    m = (~is_nt) & (pred_cls != 0) & (p_pan >= 0.35) & (r_xy <= max(4.5, float(crown_r_m) + 2.0))
+    if int(m.sum()) < 8:
+        m = (~is_nt) & (pred_cls != 0) & (r_xy <= 6.0)
+    if int(m.sum()) < 4:
+        return defaults
+
+    w = np.maximum(p_pan[m] * p_tree[m], 1e-3)
+    out = dict(defaults)
+    if 'species_probs' in tree_preds and tree_preds['species_probs'] is not None:
+        sp = np.asarray(tree_preds['species_probs'], dtype=np.float64)
+        if len(sp) == n and sp.shape[1] >= 2:
+            w_sum = float(w.sum())
+            mean_sp = (sp[m, :2] * w[:, None]).sum(axis=0) / max(w_sum, 1e-9)
+            p_con = max(0.0, float(mean_sp[0]))
+            p_bro = max(0.0, float(mean_sp[1]))
+            tot = p_con + p_bro
+            if tot > 0.0:
+                p_con /= tot
+                p_bro /= tot
+            else:
+                p_con, p_bro = 0.5, 0.5
+            out['species_prob_conifer'] = round(p_con, 4)
+            out['species_prob_broadleaf'] = round(p_bro, 4)
+            if max(p_con, p_bro) >= 0.55:
+                out['species_cls_id'] = 0 if p_con >= p_bro else 1
+                out['species_class'] = 'conifer' if out['species_cls_id'] == 0 else 'broadleaf'
+
+    if 'dbh_cm_pt' in tree_preds and tree_preds['dbh_cm_pt'] is not None:
+        arr = np.asarray(tree_preds['dbh_cm_pt'], dtype=np.float64)
+        if len(arr) == n:
+            out['neural_dbh_cm'] = _weighted_median_np(arr[m], w)
+    if 'dbh_sigma_cm_pt' in tree_preds and tree_preds['dbh_sigma_cm_pt'] is not None:
+        arr = np.asarray(tree_preds['dbh_sigma_cm_pt'], dtype=np.float64)
+        if len(arr) == n:
+            out['neural_dbh_sigma_cm'] = _weighted_median_np(arr[m], w)
+    if 'crown_eq_diam_m_pt' in tree_preds and tree_preds['crown_eq_diam_m_pt'] is not None:
+        arr = np.asarray(tree_preds['crown_eq_diam_m_pt'], dtype=np.float64)
+        if len(arr) == n:
+            out['neural_crown_eq_diam_m'] = _weighted_median_np(arr[m], w)
+    return out
+
+
+def _enrich_tree_v3_traits(
+    res_i: dict[str, Any],
+    sp_c: np.ndarray,
+    tree_preds: dict[str, Any] | None,
+    apex_xy: tuple[float, float],
+    apex_z: float,
+) -> None:
+    """Attach v3.0.0 crown morphology, species classification, RANSAC DBH, and AGB/carbon onto a traced tree record."""
+    gz_m = float(res_i['root_gz_m'])
+    tree_h_m = float(res_i['height_m'])
+    root_xy = tuple(res_i['root_xy'])
+
+    if tree_preds is not None and 'raw_xyz' in tree_preds:
+        pts_pred = np.asarray(tree_preds['raw_xyz'], dtype=np.float64)[:, :3]
+        n_pred = len(pts_pred)
+        p_target = tree_preds.get('p_panoptic', tree_preds.get('p_inst'))
+        sem_probs = tree_preds.get('sem10_probs', tree_preds.get('sem9_probs'))
+        if sem_probs is None and all(k in tree_preds for k in ('p_ground', 'p_wood', 'p_leaf')):
+            sem_probs = np.column_stack((
+                np.asarray(tree_preds['p_ground'], dtype=np.float64),
+                np.asarray(tree_preds['p_wood'], dtype=np.float64),
+                np.asarray(tree_preds['p_leaf'], dtype=np.float64),
+            ))
+        crown_m = extract_crown_metrics_v15(
+            pts_pred,
+            apex_xy,
+            apex_z,
+            gz_m,
+            p_target=p_target,
+            sem_probs=sem_probs,
+        )
+        p_pan_w = np.asarray(p_target, dtype=np.float64) if p_target is not None else np.ones(n_pred, dtype=np.float64)
+        p_nt_w = (
+            np.asarray(tree_preds['is_nontree'], dtype=bool)
+            if 'is_nontree' in tree_preds
+            else np.zeros(n_pred, dtype=bool)
+        )
+        p_wood_w = (
+            np.asarray(tree_preds['p_wood'], dtype=np.float64)
+            if 'p_wood' in tree_preds
+            else np.ones(n_pred, dtype=np.float64)
+        )
+        is_wood = (p_wood_w >= 0.40) & (p_pan_w >= 0.25) & (~p_nt_w)
+        ransac_fit = fit_bole_dbh_ransac_v15(
+            pts_pred, gz_m, tree_h_m, is_wood_mask=is_wood, stem_xy=root_xy,
+        )
+    else:
+        non_g = sp_c[:, 3] != 2
+        crown_m = extract_crown_metrics_v15(
+            sp_c[:, :3], apex_xy, apex_z, gz_m, is_tree_mask=non_g,
+        )
+        ransac_fit = fit_bole_dbh_ransac_v15(
+            sp_c[:, :3], gz_m, tree_h_m, is_wood_mask=non_g, stem_xy=root_xy,
+        )
+
+    neural = _aggregate_v3_neural_traits(
+        tree_preds, apex_xy, 0.5 * float(crown_m['crown_eq_diam_m']),
+    )
+    eff_crown_d = (
+        crown_m['crown_eq_diam_m']
+        if crown_m['crown_eq_diam_m'] > 0.5
+        else neural['neural_crown_eq_diam_m']
+    )
+    bio_ctx = {
+        'species_cls': neural['species_cls_id'],
+        'crown_eq_diam_m': eff_crown_d,
+        'ransac_fit': ransac_fit,
+        'neural_dbh_cm': neural['neural_dbh_cm'],
+        'neural_dbh_sigma_cm': neural['neural_dbh_sigma_cm'],
+    }
+    bio = estimate_dbh_and_biomass_v15(tree_h_m, **bio_ctx)
+
+    res_i['species_class'] = neural['species_class']
+    res_i['species_prob_conifer'] = neural['species_prob_conifer']
+    res_i['species_prob_broadleaf'] = neural['species_prob_broadleaf']
+    res_i['dbh_cm'] = bio['dbh_cm']
+    res_i['dbh_ci95_cm'] = bio['dbh_ci95_cm']
+    res_i['dbh_sigma_cm'] = bio['dbh_sigma_cm']
+    res_i['dbh_source'] = bio['dbh_source']
+    res_i['dbh_ransac_valid'] = bool(ransac_fit.get('valid', False))
+    res_i['crown_eq_diam_m'] = crown_m['crown_eq_diam_m']
+    res_i['crown_max_span_m'] = crown_m['crown_max_span_m']
+    res_i['crown_area_m2'] = crown_m['crown_area_m2']
+    res_i['crown_volume_m3'] = crown_m['crown_volume_m3']
+    res_i['crown_base_height_m'] = crown_m['crown_base_height_m']
+    if neural['neural_crown_eq_diam_m'] is not None:
+        res_i['crown_eq_diam_neural_m'] = round(float(neural['neural_crown_eq_diam_m']), 2)
+    res_i['agb_kg'] = bio['agb_kg']
+    res_i['agb_ci95_kg'] = bio['agb_ci95_kg']
+    res_i['carbon_kg'] = bio['carbon_kg']
+    res_i['carbon_ci95_kg'] = bio['carbon_ci95_kg']
+    res_i['_v3_bio_ctx'] = bio_ctx
+    if len(crown_m['crown_polygon_xy']) >= 3 and crown_m['crown_area_m2'] > 0.25:
+        res_i['crown_hull_xy'] = np.asarray(crown_m['crown_polygon_xy'], dtype=np.float64)
+
+
 def _predict_crop_onnx(
-    onnx_runner: SylvaPTv3OnnxRunner | SylvaOmniLiteOnnxRunner | SylvaOmniLiteV14OnnxRunner,
+    onnx_runner: SylvaPTv3OnnxRunner | SylvaOmniLiteOnnxRunner | SylvaOmniLiteV14OnnxRunner | SylvaOmniLiteV15OnnxRunner,
     rays_crop: dict[str, Any],
     apex_xyz: tuple[float, float, float],
     *,
@@ -308,6 +513,8 @@ def _trace_single_point_cloud(
     min_apex_sep_m: float = 2.6,
     max_trees_per_tile: int = 64,
     apply_tip_bias: bool = True,
+    enable_noise_veto: bool = True,
+    enable_spire_guard: bool = True,
     progress: bool = False,
 ) -> dict[str, Any]:
     """Trace all trees and build DTM/CHM/sigma mosaics for one point cloud or tile directory."""
@@ -352,6 +559,8 @@ def _trace_single_point_cloud(
     all_rejected_structures: list[dict[str, Any]] = []
     global_tree_idx = 0
     total_graph_conflicts = 0
+    total_noise_veto_pts = 0
+    noise_veto_reasons: set[str] = set()
     is_omni_v14 = isinstance(onnx_runner, SylvaOmniLiteV14OnnxRunner)
     is_omni = is_omni_v14 or isinstance(onnx_runner, SylvaOmniLiteOnnxRunner)
 
@@ -372,6 +581,20 @@ def _trace_single_point_cloud(
             if int(m_buf.sum()) < 30:
                 continue
             pts_t, int_t, wh_t = pts[m_buf], intensity[m_buf], withheld[m_buf]
+
+        if enable_noise_veto and len(pts_t) >= 30:
+            nv_tile = filter_floating_aerial_noise_v15(
+                pts_t[:, :3],
+                asprs_cls=pts_t[:, 3],
+                flightline_id=pts_t[:, 6],
+                gps_time=pts_t[:, 7],
+            )
+            n_flag = int(nv_tile['stats']['n_flagged'])
+            if n_flag > 0 and int(nv_tile['clean_mask'].sum()) >= 30:
+                cm = nv_tile['clean_mask']
+                pts_t, int_t, wh_t = pts_t[cm], int_t[cm], wh_t[cm]
+                total_noise_veto_pts += n_flag
+                noise_veto_reasons.update(nv_tile['reasons'])
 
         rays_tile = _reconstruct_tile_rays(pts_t, int_t, wh_t)
         sp = rays_tile['points']
@@ -539,8 +762,15 @@ def _trace_single_point_cloud(
                     gz_tile_all, _, _ = eval_dtm_at_uv(
                         dtm_tile, sp[:, 0] - tx, sp[:, 1] - ty, respect_domain=False,
                     )
-                    ver = verify_tallest_tree_v14(
-                        sp[:, :3], sem_t, dtm_gz=gz_tile_all, candidate_apices=apices, min_height_m=min_height_m,
+                    ver = verify_tallest_tree_v15(
+                        sp[:, :3],
+                        sem_t,
+                        dtm_gz=gz_tile_all,
+                        candidate_apices=apices,
+                        min_height_m=min_height_m,
+                        num_returns=sp[:, 4],
+                        enable_noise_veto=False,
+                        enable_spire_guard=enable_spire_guard,
                     )
                     apices = ver['verified_apices'][:int(max_trees_per_tile)]
                 else:
@@ -709,6 +939,8 @@ def _trace_single_point_cloud(
             res_i['tile_id'] = tile['tile_id']
             res_i['n_epochs'] = int(n_ep_tree)
             res_i['crown_hull_xy'] = _build_crown_hull_xy(sp_c, ax, ay, float(res_i['root_gz_m']), float(res_i['height_m']))
+            res_i['spire_guard_rescued'] = bool(ap.get('spire_guard_rescued', False))
+            _enrich_tree_v3_traits(res_i, sp_c, tree_preds, (ax, ay), az)
             tile_results.append(res_i)
             tile_hyps.append(res_i['top_k_hypotheses'])
 
@@ -765,6 +997,9 @@ def _trace_single_point_cloud(
                             )
                         rec['posterior_height_ci95_m'] = [round(float(ci_lo), 2), round(float(ci_hi), 2)]
                         rec['posterior_height_ci95_width_m'] = round(float(ciw), 2)
+                    if '_v3_bio_ctx' in rec:
+                        rec.update(estimate_dbh_and_biomass_v15(h_new, **rec['_v3_bio_ctx']))
+                rec.pop('_v3_bio_ctx', None)
                 rec['changed_by_graph'] = changed
                 all_trees.append(rec)
 
@@ -778,6 +1013,8 @@ def _trace_single_point_cloud(
         'rejected_structures': all_rejected_structures,
         'n_tiles': len(tiles),
         'total_graph_conflicts': total_graph_conflicts,
+        'noise_veto_flagged_pts': int(total_noise_veto_pts),
+        'noise_veto_reasons': sorted(noise_veto_reasons),
         'streaming_used': bool(use_streaming),
         'dtm_mosaic': dtm_mosaic,
         'sig_mosaic': sig_mosaic,
@@ -884,8 +1121,8 @@ def _resolve_onnx_and_mode(
     weights: str | Path | None,
     ptv3_ckpt: str | Path | None,
     eff_device: str,
-) -> tuple[SylvaPTv3OnnxRunner | SylvaOmniLiteOnnxRunner | SylvaOmniLiteV14OnnxRunner | None, str]:
-    """Resolve CPU/CUDA execution mode and instantiate `SylvaOmniLiteV14OnnxRunner`, `SylvaOmniLiteOnnxRunner`, or `SylvaPTv3OnnxRunner`."""
+) -> tuple[SylvaPTv3OnnxRunner | SylvaOmniLiteOnnxRunner | SylvaOmniLiteV14OnnxRunner | SylvaOmniLiteV15OnnxRunner | None, str]:
+    """Resolve CPU/CUDA execution mode and instantiate `SylvaOmniLiteV15OnnxRunner`, `SylvaOmniLiteV14OnnxRunner`, `SylvaOmniLiteOnnxRunner`, or `SylvaPTv3OnnxRunner`."""
     eff_mode = (mode or model or 'auto').strip().lower()
     if (weights is not None and str(weights).strip().lower() == 'none') or eff_mode == 'physics':
         return None, 'physics'
@@ -901,6 +1138,8 @@ def _resolve_onnx_and_mode(
         cand_onnx = Path(onnx_path)
     elif legacy_ckpt is not None and str(legacy_ckpt).lower().endswith('.onnx'):
         cand_onnx = Path(legacy_ckpt)
+    elif eff_mode == 'sylva-omni-v3' and backend in ('auto', 'onnx', 'cpu'):
+        cand_onnx = default_lite_v15_onnx_path()
     elif eff_mode == 'sylva-omni-v2' and backend in ('auto', 'onnx', 'cpu'):
         cand_onnx = default_lite_v14_onnx_path()
     elif eff_mode in ('omni', 'sylva-omni-lite') and backend in ('auto', 'onnx', 'cpu'):
@@ -908,10 +1147,15 @@ def _resolve_onnx_and_mode(
         v14_p = default_lite_v14_onnx_path()
         cand_onnx = v13_p if v13_p.exists() else v14_p
     elif eff_mode in ('auto', 'neural') and backend in ('auto', 'onnx', 'cpu'):
+        v15_p = default_lite_v15_onnx_path()
         v14_p = default_lite_v14_onnx_path()
         v13_p = default_lite_v13_onnx_path()
         v12_p = default_lite_onnx_path()
-        cand_onnx = v14_p if v14_p.exists() else (v13_p if v13_p.exists() else v12_p)
+        cand_onnx = (
+            v15_p if v15_p.exists() else (
+                v14_p if v14_p.exists() else (v13_p if v13_p.exists() else v12_p)
+            )
+        )
     elif eff_mode == 'sylva-lite' and backend in ('auto', 'onnx', 'cpu'):
         v12_p = default_lite_onnx_path()
         v13_p = default_lite_v13_onnx_path()
@@ -924,16 +1168,20 @@ def _resolve_onnx_and_mode(
             has_ort = True
         except ImportError:
             has_ort = False
+        explicit_modes = ('neural', 'sylva-lite', 'sylva-omni-lite', 'sylva-omni-v2', 'sylva-omni-v3', 'omni')
         if not cand_onnx.exists() or not has_ort:
-            if eff_mode in ('neural', 'sylva-lite', 'sylva-omni-lite', 'sylva-omni-v2', 'omni') or explicit:
+            if eff_mode in explicit_modes or explicit:
                 if not cand_onnx.exists():
                     raise FileNotFoundError(f'Requested neural ONNX model missing: {cand_onnx}')
-                raise RuntimeError('onnxruntime is required for neural/sylva-lite/sylva-omni-lite/sylva-omni-v2 inference mode')
+                raise RuntimeError('onnxruntime is required for neural/sylva-lite/sylva-omni-lite/sylva-omni-v2/sylva-omni-v3 inference mode')
             return None, 'physics'
         prov = ['CPUExecutionProvider'] if eff_device == 'cpu' or backend == 'cpu' else None
         probe_sess = ort.InferenceSession(str(cand_onnx), providers=prov or ['CPUExecutionProvider'])
         in_names = [inp.name for inp in probe_sess.get_inputs()]
         out_names = [o.name for o in probe_sess.get_outputs()]
+        if all(k in out_names for k in ('species_logits', 'dbh_pred', 'crown_pred')):
+            runner_v15 = SylvaOmniLiteV15OnnxRunner(cand_onnx, providers=prov, fallback_to_v14=False)
+            return runner_v15, 'sylva-omni-v3-onnx'
         if 'sem10_logits' in out_names or 'geo_ms0' in in_names:
             runner_v14 = SylvaOmniLiteV14OnnxRunner(cand_onnx, providers=prov)
             return runner_v14, 'sylva-omni-v2-onnx'
@@ -943,7 +1191,7 @@ def _resolve_onnx_and_mode(
         runner_v12 = SylvaPTv3OnnxRunner(cand_onnx, providers=prov)
         if runner_v12.available:
             return runner_v12, 'sylva-lite-onnx'
-        if eff_mode in ('neural', 'sylva-lite', 'sylva-omni-lite', 'sylva-omni-v2', 'omni') or explicit:
+        if eff_mode in explicit_modes or explicit:
             raise RuntimeError(f'Failed to initialize ONNX Runtime session from {cand_onnx}')
 
     return None, 'physics'
@@ -981,6 +1229,8 @@ def run_pipeline(
     apply_tip_bias: bool = True,
     streaming_threshold: int = 2_000_000,
     workers: int = 1,
+    enable_noise_veto: bool = True,
+    enable_spire_guard: bool = True,
     progress: bool = False,
 ) -> dict[str, Any]:
     """Run full buffered-tile bare-earth DTM + SylvaPTv3 ONNX/physics stem tomography + optional multi-epoch fusion."""
@@ -1002,9 +1252,9 @@ def run_pipeline(
         v14_cqr = default_cqr_v14_json_path()
         v13_cqr = default_cqr_v13_json_path()
         v12_cqr = default_cqr_json_path()
-        if mode_used == 'sylva-omni-v2-onnx' and v14_cqr.exists():
+        if mode_used in ('sylva-omni-v3-onnx', 'sylva-omni-v2-onnx') and v14_cqr.exists():
             shipped_cqr = v14_cqr
-        elif mode_used in ('sylva-omni-v2-onnx', 'sylva-omni-lite-onnx') and v13_cqr.exists():
+        elif mode_used in ('sylva-omni-v3-onnx', 'sylva-omni-v2-onnx', 'sylva-omni-lite-onnx') and v13_cqr.exists():
             shipped_cqr = v13_cqr
         else:
             shipped_cqr = v12_cqr
@@ -1045,6 +1295,8 @@ def run_pipeline(
         min_apex_sep_m=min_apex_sep_m,
         max_trees_per_tile=max_trees_per_tile,
         apply_tip_bias=apply_tip_bias,
+        enable_noise_veto=enable_noise_veto,
+        enable_spire_guard=enable_spire_guard,
         progress=progress,
     )
 
@@ -1071,6 +1323,8 @@ def run_pipeline(
                 min_apex_sep_m=min_apex_sep_m,
                 max_trees_per_tile=max_trees_per_tile,
                 apply_tip_bias=apply_tip_bias,
+                enable_noise_veto=enable_noise_veto,
+                enable_spire_guard=enable_spire_guard,
                 progress=progress,
             )
             extra_runs.append(ep_res['trees'])
@@ -1081,7 +1335,7 @@ def run_pipeline(
         else _fuse_epoch_tree_lists(
             primary['trees'], extra_runs, cqr_cal=cqr_cal,
             use_v13_fisher=(mode_used == 'sylva-omni-lite-onnx'),
-            use_v14_fisher=(mode_used == 'sylva-omni-v2-onnx'),
+            use_v14_fisher=(mode_used in ('sylva-omni-v2-onnx', 'sylva-omni-v3-onnx')),
         )
     )
     all_trees.sort(key=lambda r: (-float(r['height_m']), str(r.get('tree_id', ''))))
@@ -1105,7 +1359,7 @@ def run_pipeline(
         outputs_written['geojson'] = str(gj_legacy)
         outputs_written['stems_3d_geojson'] = str(stems_gj)
         rej_structs = primary.get('rejected_structures', [])
-        if mode_used in ('sylva-omni-v2-onnx', 'sylva-omni-lite-onnx') or rej_structs:
+        if mode_used in ('sylva-omni-v3-onnx', 'sylva-omni-v2-onnx', 'sylva-omni-lite-onnx') or rej_structs:
             rej_gj = write_rejected_structures_geojson(
                 out_path / 'rejected_structures.geojson', rej_structs, crs_wkt=pc['crs_wkt'], epsg=pc['epsg'],
             )
@@ -1180,6 +1434,21 @@ def run_pipeline(
             'root_xyz': [float(t0_top['root_xy'][0]), float(t0_top['root_xy'][1]), float(t0_top['root_gz_m'])],
             'verdict': str(t0_top.get('verdict', t0_top.get('tomography_verdict', 'unknown'))),
             'panoptic_used': bool(t0_top.get('panoptic_used', False)),
+            'species_class': str(t0_top.get('species_class', 'unknown')),
+            'species_prob_conifer': float(t0_top.get('species_prob_conifer', 0.5)),
+            'species_prob_broadleaf': float(t0_top.get('species_prob_broadleaf', 0.5)),
+            'dbh_cm': float(t0_top.get('dbh_cm', 0.0)),
+            'dbh_ci95_cm': list(t0_top.get('dbh_ci95_cm', [0.0, 0.0])),
+            'dbh_source': str(t0_top.get('dbh_source', 'allometry')),
+            'crown_eq_diam_m': float(t0_top.get('crown_eq_diam_m', 0.0)),
+            'crown_area_m2': float(t0_top.get('crown_area_m2', 0.0)),
+            'crown_volume_m3': float(t0_top.get('crown_volume_m3', 0.0)),
+            'crown_base_height_m': float(t0_top.get('crown_base_height_m', 0.0)),
+            'agb_kg': float(t0_top.get('agb_kg', 0.0)),
+            'agb_ci95_kg': list(t0_top.get('agb_ci95_kg', [0.0, 0.0])),
+            'carbon_kg': float(t0_top.get('carbon_kg', 0.0)),
+            'carbon_ci95_kg': list(t0_top.get('carbon_ci95_kg', [0.0, 0.0])),
+            'spire_guard_rescued': bool(t0_top.get('spire_guard_rescued', False)),
         }
 
     summary = {
@@ -1199,6 +1468,8 @@ def run_pipeline(
         'rejected_structures': rej_structs,
         'tallest_verified_tree': tallest_rec,
         'graph_conflicts_resolved': primary['total_graph_conflicts'],
+        'noise_veto_flagged_pts': int(primary.get('noise_veto_flagged_pts', 0)),
+        'noise_veto_reasons': list(primary.get('noise_veto_reasons', [])),
         'cqr_used': bool(cqr_cal is not None),
         'runtime_s': round(elapsed_s, 3),
         'outputs': outputs_written,
@@ -1508,6 +1779,8 @@ def run_tallest_tree(
     min_height_m: float = 5.0,
     device: str = 'cpu',
     streaming_threshold: int = 2_000_000,
+    enable_noise_veto: bool = True,
+    enable_spire_guard: bool = True,
     progress: bool = False,
 ) -> dict[str, Any]:
     """Identify the single tallest verified real tree while explicitly rejecting anthropogenic fake-tree structures."""
@@ -1530,6 +1803,8 @@ def run_tallest_tree(
             device=device,
             streaming_threshold=streaming_threshold,
             formats='geojson,csv',
+            enable_noise_veto=enable_noise_veto,
+            enable_spire_guard=enable_spire_guard,
             progress=progress,
         )
     else:
@@ -1552,6 +1827,8 @@ def run_tallest_tree(
                 device=device,
                 streaming_threshold=streaming_threshold,
                 formats='',
+                enable_noise_veto=enable_noise_veto,
+                enable_spire_guard=enable_spire_guard,
                 progress=progress,
             )
 
@@ -1570,6 +1847,8 @@ def run_tallest_tree(
         'rejected_structures': rejected,
         'max_rejected_structure_height_m': round(max_rej_h, 2),
         'false_tree_prevented': bool(len(rejected) > 0 and (tallest is None or max_rej_h >= tallest_h * 0.90)),
+        'noise_veto_flagged_pts': int(summary.get('noise_veto_flagged_pts', 0)),
+        'noise_veto_reasons': list(summary.get('noise_veto_reasons', [])),
         'runtime_s': summary['runtime_s'],
     }
     if json_out is not None:
@@ -1598,4 +1877,17 @@ def run_scan_v14(
     """Run full `SylvaOmni-v2` panoptic + unclipped cliff ray tomography + structure-verified scan."""
     kwargs.setdefault('detect', 'panoptic')
     kwargs.setdefault('model', 'auto')
+    return run_pipeline(input_path, out_dir, **kwargs)
+
+
+def run_scan_v15(
+    input_path: str | Path,
+    out_dir: str | Path,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Run full `SylvaOmni-v3` panoptic, noise-veto, emergent-spire, crown, DBH & AGB/carbon scan."""
+    kwargs.setdefault('detect', 'panoptic')
+    kwargs.setdefault('model', 'auto')
+    kwargs.setdefault('enable_noise_veto', True)
+    kwargs.setdefault('enable_spire_guard', True)
     return run_pipeline(input_path, out_dir, **kwargs)

@@ -251,7 +251,7 @@ def predict_omni_tile(
         for k, v in out_w.items():
             if k == 'raw_xyz':
                 continue
-            dense[k] = v[nn] if len(v) == len(pts_in) else v
+            dense[k] = v[nn] if (isinstance(v, np.ndarray) and len(v) == len(pts_in)) else v
         return dense
     return out_w
 
@@ -414,6 +414,6 @@ def predict_omni_tile_v14(
         for k, v in out_w.items():
             if k == 'raw_xyz':
                 continue
-            dense[k] = v[nn] if len(v) == len(pts_in) else v
+            dense[k] = v[nn] if (isinstance(v, np.ndarray) and len(v) == len(pts_in)) else v
         return dense
     return out_w

@@ -64,6 +64,11 @@ def filter_floating_aerial_noise_v15(
                 reasons.append('single_pass_class12_floating_noise')
 
     # 2. Local vertical-gap-isolated upper aerial outlier check (8 m XY cells)
+    z_gnd_est = (
+        float(np.percentile(pts[cls == 2, 2], 50.0))
+        if (cls == 2).any()
+        else float(np.percentile(pts[:, 2], 5.0))
+    )
     rem_idx = np.flatnonzero(clean_mask & (cls != 2))
     if len(rem_idx) >= 20:
         cell = 8.0
@@ -72,10 +77,22 @@ def filter_floating_aerial_noise_v15(
         gy = np.floor((pts[rem_idx, 1] - y0) / cell).astype(np.int64)
         keys = gx * 1000003 + gy
         uniq_cells, inv = np.unique(keys, return_inverse=True)
+
+        cell_gnd: dict[int, float] = {}
+        gnd_idx = np.flatnonzero(clean_mask & (cls == 2))
+        if len(gnd_idx) > 0:
+            ggx = np.floor((pts[gnd_idx, 0] - x0) / cell).astype(np.int64)
+            ggy = np.floor((pts[gnd_idx, 1] - y0) / cell).astype(np.int64)
+            gkeys = ggx * 1000003 + ggy
+            ug_keys, g_inv = np.unique(gkeys, return_inverse=True)
+            for gi, uk in enumerate(ug_keys):
+                cell_gnd[int(uk)] = float(np.median(pts[gnd_idx[g_inv == gi], 2]))
+
         for ci in range(len(uniq_cells)):
             sub_idx = rem_idx[inv == ci]
             if len(sub_idx) < 4:
                 continue
+            z_cell_gnd = cell_gnd.get(int(uniq_cells[ci]), z_gnd_est)
             zs = pts[sub_idx, 2]
             z_sorted = np.sort(zs)
             gaps = np.diff(z_sorted)
@@ -83,7 +100,15 @@ def filter_floating_aerial_noise_v15(
             if len(big_gaps) == 0:
                 continue
             split_i = int(big_gaps[-1])
-            z_split = 0.5 * (float(z_sorted[split_i]) + float(z_sorted[split_i + 1]))
+            if split_i + 1 < 6:
+                continue
+            z_lower_top = float(z_sorted[split_i])
+            if z_lower_top < z_cell_gnd + 5.0:
+                continue
+            upper_span = float(z_sorted[-1] - z_sorted[split_i + 1])
+            if upper_span > 14.0:
+                continue
+            z_split = 0.5 * (z_lower_top + float(z_sorted[split_i + 1]))
             upper_idx = sub_idx[zs > z_split]
             if not (1 <= len(upper_idx) <= 220):
                 continue
@@ -91,8 +116,12 @@ def filter_floating_aerial_noise_v15(
             if n_fl_total >= 2:
                 if len(np.unique(fl[upper_idx])) > 1:
                     continue
-            elif gt is not None and len(upper_idx) >= 2:
-                if float(gt[upper_idx].max() - gt[upper_idx].min()) > float(gps_burst_sec):
+            else:
+                if len(upper_idx) > 60 or gt is None:
+                    continue
+                if (float(z_sorted[split_i + 1]) - z_lower_top) < max(float(vertical_gap_thr_m), 8.0):
+                    continue
+                if len(upper_idx) >= 2 and float(gt[upper_idx].max() - gt[upper_idx].min()) > float(gps_burst_sec):
                     continue
             flagged_gap[upper_idx] = True
             clean_mask[upper_idx] = False

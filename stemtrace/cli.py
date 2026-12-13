@@ -13,7 +13,7 @@ from stemtrace.pipeline import (
     calibrate_from_predictions,
     run_benchmark_suite,
     run_pipeline,
-    run_scan_v14,
+    run_scan_v15,
     run_tallest_tree,
 )
 
@@ -34,10 +34,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument('--apices', default=None, help='Alias for --candidates.')
     p_run.add_argument('--crs', default=None, help='Override input CRS (e.g., EPSG:3157 or WKT).')
     p_run.add_argument('--cqr', default=None, help='Normalized CQR calibration JSON path (defaults to shipped normalized_cqr_v14.json or "none").')
-    p_run.add_argument('--model', default='auto', choices=('auto', 'physics', 'sylva-lite', 'sylva-base', 'sylva-omni-lite', 'sylva-omni-v2', 'omni'), help='Inference model selection (default: auto).')
+    p_run.add_argument('--model', default='auto', choices=('auto', 'physics', 'sylva-lite', 'sylva-base', 'sylva-omni-lite', 'sylva-omni-v2', 'sylva-omni-v3', 'omni'), help='Inference model selection (default: auto).')
     p_run.add_argument('--mode', default=None, choices=('auto', 'neural', 'physics'), help='Alias for --model (auto|neural|physics).')
     p_run.add_argument('--backend', default='auto', choices=('auto', 'onnx', 'torch', 'cpu'), help='Execution backend (default: auto).')
-    p_run.add_argument('--onnx', default=None, help='Explicit SylvaOmni-v2 / SylvaOmni-Lite / SylvaPTv3-Lite ONNX weights path.')
+    p_run.add_argument('--onnx', default=None, help='Explicit SylvaOmni-v3 / SylvaOmni-v2 / SylvaOmni-Lite / SylvaPTv3-Lite ONNX weights path.')
     p_run.add_argument('--tta-folds', type=int, default=1, help='ONNX dihedral TTA folds 1..8 (default: 1).')
     p_run.add_argument('--detect', default='chm', choices=('chm', 'blind-3d', 'panoptic', 'auto'), help='Candidate apex detection mode (default: chm).')
     p_run.add_argument('--joint-volume', action='store_true', help='Fuse multi-epoch rays into a joint 3D Beer-Lambert + DTM volume.')
@@ -56,6 +56,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument('--min-sep', type=float, default=2.6, help='Minimum inter-apex separation in metres (default: 2.6).')
     p_run.add_argument('--max-trees-per-tile', type=int, default=64, help='Max candidate trees per tile (default: 64).')
     p_run.add_argument('--no-tip-bias', action='store_true', help='Disable ALS crown tip bias correction.')
+    p_run.add_argument('--no-noise-veto', action='store_true', help='Disable single-pass Class-12 floating-noise veto.')
+    p_run.add_argument('--no-spire-guard', action='store_true', help='Disable emergent conifer spire rescue guard.')
     p_run.add_argument('--workers', type=int, default=1, help='Worker count (default: 1).')
     p_run.add_argument('--progress', action='store_true', help='Print per-tile progress lines.')
 
@@ -86,16 +88,18 @@ def _build_parser() -> argparse.ArgumentParser:
     p_tall.add_argument('--epochs', nargs='*', default=None, help='Optional additional epochs for Fisher fusion.')
     p_tall.add_argument('--crs', default=None, help='Override input CRS (e.g., EPSG:3157 or WKT).')
     p_tall.add_argument('--cqr', default=None, help='Normalized CQR JSON path or "none".')
-    p_tall.add_argument('--model', default='auto', choices=('auto', 'physics', 'sylva-lite', 'sylva-base', 'sylva-omni-lite', 'sylva-omni-v2', 'omni'))
+    p_tall.add_argument('--model', default='auto', choices=('auto', 'physics', 'sylva-lite', 'sylva-base', 'sylva-omni-lite', 'sylva-omni-v2', 'sylva-omni-v3', 'omni'))
     p_tall.add_argument('--mode', default=None, choices=('auto', 'neural', 'physics'))
     p_tall.add_argument('--backend', default='auto', choices=('auto', 'onnx', 'torch', 'cpu'))
-    p_tall.add_argument('--onnx', default=None, help='Explicit SylvaOmni-v2 / SylvaOmni-Lite ONNX path.')
+    p_tall.add_argument('--onnx', default=None, help='Explicit SylvaOmni-v3 / SylvaOmni-v2 / SylvaOmni-Lite ONNX path.')
     p_tall.add_argument('--tta-folds', type=int, default=1, help='ONNX dihedral TTA folds 1..8.')
     p_tall.add_argument('--detect', default='panoptic', choices=('chm', 'blind-3d', 'panoptic', 'auto'))
     p_tall.add_argument('--joint-volume', action='store_true')
     p_tall.add_argument('--crop-half-xy', type=float, default=22.0)
     p_tall.add_argument('--min-height', type=float, default=5.0)
     p_tall.add_argument('--device', default='cpu', choices=('cpu', 'cuda', 'auto'))
+    p_tall.add_argument('--no-noise-veto', action='store_true', help='Disable single-pass Class-12 floating-noise veto.')
+    p_tall.add_argument('--no-spire-guard', action='store_true', help='Disable emergent conifer spire rescue guard.')
     p_tall.add_argument('--progress', action='store_true')
 
     p_scan = sub.add_parser('scan', help='Run full SylvaOmni panoptic stand scan exporting trees & rejected structures.')
@@ -105,7 +109,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument('--candidates', default=None)
     p_scan.add_argument('--crs', default=None)
     p_scan.add_argument('--cqr', default=None)
-    p_scan.add_argument('--model', default='auto', choices=('auto', 'physics', 'sylva-lite', 'sylva-base', 'sylva-omni-lite', 'sylva-omni-v2', 'omni'))
+    p_scan.add_argument('--model', default='auto', choices=('auto', 'physics', 'sylva-lite', 'sylva-base', 'sylva-omni-lite', 'sylva-omni-v2', 'sylva-omni-v3', 'omni'))
     p_scan.add_argument('--mode', default=None, choices=('auto', 'neural', 'physics'))
     p_scan.add_argument('--backend', default='auto', choices=('auto', 'onnx', 'torch', 'cpu'))
     p_scan.add_argument('--onnx', default=None)
@@ -115,6 +119,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument('--format', default='parquet,geojson,gpkg,csv,ply,geotiff,html')
     p_scan.add_argument('--device', default='cpu', choices=('cpu', 'cuda', 'auto'))
     p_scan.add_argument('--min-height', type=float, default=10.0)
+    p_scan.add_argument('--no-noise-veto', action='store_true', help='Disable single-pass Class-12 floating-noise veto.')
+    p_scan.add_argument('--no-spire-guard', action='store_true', help='Disable emergent conifer spire rescue guard.')
     p_scan.add_argument('--progress', action='store_true')
 
     return parser
@@ -157,6 +163,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_trees_per_tile=args.max_trees_per_tile,
             apply_tip_bias=not args.no_tip_bias,
             workers=args.workers,
+            enable_noise_veto=not args.no_noise_veto,
+            enable_spire_guard=not args.no_spire_guard,
             progress=args.progress,
         )
         print(json.dumps(summary, indent=2))
@@ -209,13 +217,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             crop_half_xy_m=args.crop_half_xy,
             min_height_m=args.min_height,
             device=args.device,
+            enable_noise_veto=not args.no_noise_veto,
+            enable_spire_guard=not args.no_spire_guard,
             progress=args.progress,
         )
         print(json.dumps(res, indent=2))
         return 0
 
     if args.command == 'scan':
-        summary = run_scan_v14(
+        summary = run_scan_v15(
             args.input,
             args.out,
             candidates_path=args.candidates,
@@ -232,6 +242,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             formats=args.format,
             device=args.device,
             min_height_m=args.min_height,
+            enable_noise_veto=not args.no_noise_veto,
+            enable_spire_guard=not args.no_spire_guard,
             progress=args.progress,
         )
         print(json.dumps(summary, indent=2))

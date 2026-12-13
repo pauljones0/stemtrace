@@ -572,7 +572,7 @@ class TestV14E2E(unittest.TestCase):
             )
             self.assertNotIn('torch', sys.modules)
             self.assertEqual(res_api['version'], __version__)
-            self.assertEqual(res_api['mode_used'], 'sylva-omni-v2-onnx')
+            self.assertIn(res_api['mode_used'], ('sylva-omni-v2-onnx', 'sylva-omni-v3-onnx'))
             self.assertEqual(res_api['status'], 'verified_tree_found')
             self.assertGreaterEqual(int(res_api['n_rejected_structures']), 1)
             self.assertTrue(res_api['false_tree_prevented'])
@@ -590,7 +590,7 @@ class TestV14E2E(unittest.TestCase):
                 cwd=tmp, capture_output=True, text=True, check=True,
             )
             tall_cli = json.loads(proc_t.stdout)
-            self.assertEqual(tall_cli['mode_used'], 'sylva-omni-v2-onnx')
+            self.assertIn(tall_cli['mode_used'], ('sylva-omni-v2-onnx', 'sylva-omni-v3-onnx'))
             self.assertTrue(tall_cli['false_tree_prevented'])
             self.assertLess(float(tall_cli['tallest_tree']['height_m']), 43.0)
 
@@ -600,7 +600,7 @@ class TestV14E2E(unittest.TestCase):
                 cwd=tmp, capture_output=True, text=True, check=True,
             )
             scan_cli = json.loads(proc_s.stdout)
-            self.assertEqual(scan_cli['mode_used'], 'sylva-omni-v2-onnx')
+            self.assertIn(scan_cli['mode_used'], ('sylva-omni-v2-onnx', 'sylva-omni-v3-onnx'))
             self.assertGreaterEqual(int(scan_cli['n_trees']), 1)
             self.assertGreaterEqual(int(scan_cli['n_rejected_structures']), 1)
             self.assertLess(float(scan_cli['tallest_verified_tree']['height_m']), 43.0)

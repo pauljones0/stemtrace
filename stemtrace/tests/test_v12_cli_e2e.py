@@ -217,7 +217,7 @@ class StemtraceV02CliE2ETests(unittest.TestCase):
                 check=True,
             )
             summary_cli = json.loads(proc.stdout)
-            self.assertIn(summary_cli['mode_used'], ('sylva-lite-onnx', 'sylva-omni-lite-onnx', 'sylva-omni-v2-onnx'))
+            self.assertIn(summary_cli['mode_used'], ('sylva-lite-onnx', 'sylva-omni-lite-onnx', 'sylva-omni-v2-onnx', 'sylva-omni-v3-onnx'))
             self.assertEqual(summary_cli['n_trees'], 3)
 
             if WEISER_CROP_PATH.exists():
