@@ -62,6 +62,95 @@ class TreeTraitHeadV15(nn.Module):
         }
 
 
+class MultiScaleTraitHeadV15(nn.Module):
+    """Multi-scale student trait head fusing h(128), d2(128), f3(256), pt_in(31), and geo_ms0(26)."""
+
+    def __init__(self, hid_dim: int = 192):
+        super().__init__()
+        self.ln_h = nn.LayerNorm(128)
+        self.ln_d2 = nn.LayerNorm(128)
+        self.ln_f3 = nn.LayerNorm(256)
+        self.ln_pt = nn.LayerNorm(31)
+        self.ln_geo = nn.LayerNorm(26)
+
+        self.in_proj = nn.Sequential(
+            nn.Linear(569, hid_dim),
+            nn.LayerNorm(hid_dim),
+            nn.GELU(),
+        )
+        self.res1 = nn.Sequential(
+            nn.Linear(hid_dim, hid_dim),
+            nn.LayerNorm(hid_dim),
+            nn.GELU(),
+            nn.Linear(hid_dim, hid_dim),
+            nn.LayerNorm(hid_dim),
+        )
+        self.res2 = nn.Sequential(
+            nn.Linear(hid_dim, hid_dim),
+            nn.LayerNorm(hid_dim),
+            nn.GELU(),
+            nn.Linear(hid_dim, hid_dim),
+            nn.LayerNorm(hid_dim),
+        )
+        self.pt_species_head = nn.Sequential(
+            nn.Linear(hid_dim, 96),
+            nn.LayerNorm(96),
+            nn.GELU(),
+            nn.Linear(96, 2),
+        )
+        self.pt_dbh_head = nn.Sequential(
+            nn.Linear(hid_dim, 96),
+            nn.LayerNorm(96),
+            nn.GELU(),
+            nn.Linear(96, 2),  # [log_dbh_cm, raw_log_sigma]
+        )
+        self.pt_crown_head = nn.Sequential(
+            nn.Linear(hid_dim, 96),
+            nn.LayerNorm(96),
+            nn.GELU(),
+            nn.Linear(96, 2),  # [crown_eq_diam_m, sqrt_crown_area_m]
+        )
+
+    def forward(
+        self,
+        h: torch.Tensor,
+        d2_pt: torch.Tensor,
+        f3_pt: torch.Tensor,
+        pt_in: torch.Tensor,
+        geo_ms0_pt: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        fused = torch.cat(
+            (
+                self.ln_h(h),
+                self.ln_d2(d2_pt),
+                self.ln_f3(f3_pt),
+                self.ln_pt(pt_in),
+                self.ln_geo(geo_ms0_pt),
+            ),
+            dim=-1,
+        )
+        x = self.in_proj(fused)
+        x = F.gelu(x + self.res1(x))
+        x = F.gelu(x + self.res2(x))
+
+        species_logits = self.pt_species_head(x)
+        dbh_raw = self.pt_dbh_head(x)
+        crown_raw = self.pt_crown_head(x)
+        dbh_cm = torch.exp(torch.clamp(dbh_raw[:, 0], min=1.0, max=6.5))
+        dbh_sigma_cm = 1.5 + 80.0 * torch.sigmoid(dbh_raw[:, 1])
+        crown_eq_diam_m = F.softplus(crown_raw[:, 0])
+        crown_sqrt_area_m = F.softplus(crown_raw[:, 1])
+        return {
+            'species_logits': species_logits,
+            'dbh_raw': torch.stack((dbh_cm, dbh_sigma_cm), dim=-1),
+            'dbh_cm_pt': dbh_cm,
+            'dbh_sigma_cm_pt': dbh_sigma_cm,
+            'crown_pred': torch.stack((crown_eq_diam_m, crown_sqrt_area_m), dim=-1),
+            'crown_eq_diam_m_pt': crown_eq_diam_m,
+            'crown_area_m2_pt': crown_sqrt_area_m * crown_sqrt_area_m,
+        }
+
+
 class SylvaOmniFullV15(nn.Module):
     """Full 10-class + emergent-spire + conifer/broadleaf + DBH + crown teacher model."""
 
@@ -132,7 +221,7 @@ class SylvaOmniLiteV15(nn.Module):
         super().__init__()
         self.v0 = float(v0)
         self.core = SylvaOmniLiteV14(v0=v0)
-        self.trait_head = TreeTraitHeadV15(in_dim=128, hid_dim=64)
+        self.trait_head = MultiScaleTraitHeadV15(hid_dim=192)
 
     def load_v14_warmstart(self, ckpt_path_or_sd: str | Path | dict[str, Any]) -> dict[str, Any]:
         """Load trained ``SylvaOmniLiteV14`` weights into the core student cleanly."""
@@ -157,16 +246,38 @@ class SylvaOmniLiteV15(nn.Module):
         has_prompt_list: list[float] | torch.Tensor,
         *,
         fixed_zero_origin: bool = False,
+        freeze_core_no_grad: bool = False,
     ) -> dict[str, Any]:
-        out = self.core.forward_batch(
-            pts_list,
-            phys_list,
-            flags_list,
-            apex_list,
-            has_prompt_list,
-            fixed_zero_origin=fixed_zero_origin,
+        if freeze_core_no_grad:
+            with torch.no_grad():
+                out = self.core.forward_batch(
+                    pts_list,
+                    phys_list,
+                    flags_list,
+                    apex_list,
+                    has_prompt_list,
+                    fixed_zero_origin=fixed_zero_origin,
+                )
+        else:
+            out = self.core.forward_batch(
+                pts_list,
+                phys_list,
+                flags_list,
+                apex_list,
+                has_prompt_list,
+                fixed_zero_origin=fixed_zero_origin,
+            )
+        d2_pt = out['student_d2'][out['student_inv_pt_v2']]
+        f3_pt = out['student_f3'][out['student_inv_pt_v3']]
+        out.update(
+            self.trait_head(
+                out['pt_hidden_128'],
+                d2_pt,
+                f3_pt,
+                out['pt_in'],
+                out['geo_ms0_pt'],
+            )
         )
-        out.update(self.trait_head(out['pt_hidden_128']))
         return out
 
 
@@ -224,14 +335,17 @@ class SylvaOmniLiteOnnxWrapperV15(nn.Module):
         d0 = c.subm_dec0(c.dec0.forward_patched_onnx(c.up0(torch.cat((d1[inv_0to1], f0), dim=-1)), (nbr27_0, nbr7_0), d_perm0, d_inv0, d_px0, d_bias0, d_vf0), (nbr27_0, nbr7_0))
 
         inv_pt_v1 = inv_0to1[inv_pt_v0]
+        inv_pt_v2 = inv_1to2[inv_pt_v1]
+        inv_pt_v3 = inv_2to3[inv_pt_v2]
+        geo_ms0_pt = geo_ms0[inv_pt_v0]
         fine_off = (pts_raw - v_xyz0[inv_pt_v0]) / self.v0
-        h = c.pt_mlp(torch.cat((d0[inv_pt_v0], d1[inv_pt_v1], fine_off, pt_in, geo_ms0[inv_pt_v0]), dim=-1))
+        h = c.pt_mlp(torch.cat((d0[inv_pt_v0], d1[inv_pt_v1], fine_off, pt_in, geo_ms0_pt), dim=-1))
 
         sem10_logits = c.sem10_head(h)
         st = c.stem_res_head(h)
         bs = c.base_head(h)
         apx = c.apex_head(h)
-        traits = self.trait_head(h)
+        traits = self.trait_head(h, d2[inv_pt_v2], f3[inv_pt_v3], pt_in, geo_ms0_pt)
         return (
             sem10_logits,
             c.inst_head(h).squeeze(-1),

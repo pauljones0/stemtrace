@@ -1227,8 +1227,11 @@ class SylvaOmniLiteV14(nn.Module):
         d0 = self.subm_dec0(self.dec0(self.up0(torch.cat((d1[inv_0to1], f0), dim=-1)), v_xyz0, q0, b0, B, nbr_idx=nbr0, precomputed_sort=sc0[3]), nbr0)
 
         inv_pt_v1 = inv_0to1[inv_pt_v0]
+        inv_pt_v2 = inv_1to2[inv_pt_v1]
+        inv_pt_v3 = inv_2to3[inv_pt_v2]
+        geo_ms0_pt = geo_ms0[inv_pt_v0]
         fine_off = (pts_raw - v_xyz0[inv_pt_v0]) / self.v0
-        h = self.pt_mlp(torch.cat((d0[inv_pt_v0], d1[inv_pt_v1], fine_off, pt_in, geo_ms0[inv_pt_v0]), dim=-1))
+        h = self.pt_mlp(torch.cat((d0[inv_pt_v0], d1[inv_pt_v1], fine_off, pt_in, geo_ms0_pt), dim=-1))
 
         sem10_logits = self.sem10_head(h)
         st = self.stem_res_head(h)
@@ -1251,7 +1254,11 @@ class SylvaOmniLiteV14(nn.Module):
             'sigma_apex': 0.10 + 7.90 * torch.sigmoid(apx[:, 3]),
             'pt_hidden_128': h,
             'student_d2': d2,
-            'student_inv_pt_v2': inv_1to2[inv_pt_v1],
+            'student_inv_pt_v2': inv_pt_v2,
+            'student_f3': f3,
+            'student_inv_pt_v3': inv_pt_v3,
+            'pt_in': pt_in,
+            'geo_ms0_pt': geo_ms0_pt,
         }
 
 
