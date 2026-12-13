@@ -478,6 +478,30 @@ class TestV15Core(unittest.TestCase):
         self.assertLessEqual(res_i['carbon_ci95_kg'][0], res_i['carbon_kg'])
         self.assertLessEqual(res_i['carbon_kg'], res_i['carbon_ci95_kg'][1])
 
+    def test_dbh_fusion_uncertainty_calibrated_without_ransac(self) -> None:
+        bio = estimate_dbh_and_biomass_v15(
+            55.0,
+            species_cls=0,
+            crown_eq_diam_m=15.0,
+            ransac_fit=None,
+            neural_dbh_cm=220.0,
+            neural_dbh_sigma_cm=8.0,
+        )
+        self.assertGreaterEqual(bio['dbh_sigma_cm'], 35.0)
+        self.assertLess(bio['dbh_ci95_cm'][0], bio['dbh_cm'])
+        self.assertLess(bio['dbh_cm'], bio['dbh_ci95_cm'][1])
+
+        bio_r = estimate_dbh_and_biomass_v15(
+            55.0,
+            species_cls=0,
+            crown_eq_diam_m=15.0,
+            ransac_fit={'valid': True, 'dbh_cm': 180.0, 'dbh_sigma_cm': 2.2},
+            neural_dbh_cm=220.0,
+            neural_dbh_sigma_cm=8.0,
+        )
+        self.assertLess(bio_r['dbh_sigma_cm'], 15.0)
+        self.assertLess(abs(bio_r['dbh_cm'] - 180.0), 5.0)
+
 
 if __name__ == '__main__':
     unittest.main()

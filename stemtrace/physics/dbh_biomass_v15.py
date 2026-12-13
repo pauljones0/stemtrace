@@ -167,7 +167,8 @@ def estimate_dbh_and_biomass_v15(
 
     terms: list[tuple[float, float, str]] = [(allo_dbh, allo_sig, 'allometry')]
     if neural_dbh_cm is not None and math.isfinite(neural_dbh_cm) and 4.0 <= neural_dbh_cm <= 550.0:
-        nsig = float(neural_dbh_sigma_cm) if (neural_dbh_sigma_cm is not None and neural_dbh_sigma_cm > 0.5) else max(4.0, 0.16 * neural_dbh_cm)
+        raw_nsig = float(neural_dbh_sigma_cm) if (neural_dbh_sigma_cm is not None and neural_dbh_sigma_cm > 0.5) else 0.0
+        nsig = max(raw_nsig, 4.0, 0.20 * float(neural_dbh_cm))
         terms.append((float(neural_dbh_cm), nsig, 'neural_head'))
     if ransac_fit and ransac_fit.get('valid'):
         rsig = max(1.5, float(ransac_fit.get('dbh_sigma_cm', 2.5)))
@@ -176,7 +177,9 @@ def estimate_dbh_and_biomass_v15(
     weights = [1.0 / (s * s) for _, s, _ in terms]
     w_sum = sum(weights)
     dbh_mid = sum(w * v for w, (v, _, _) in zip(weights, terms)) / w_sum
-    sig_fused = math.sqrt(1.0 / w_sum)
+    var_within = sum(w * (s * s) for w, (_, s, _) in zip(weights, terms)) / w_sum
+    var_epi = sum(w * ((v - dbh_mid) ** 2) for w, (v, _, _) in zip(weights, terms)) / w_sum
+    sig_fused = math.sqrt(var_within + var_epi)
     dbh_lo = max(3.0, dbh_mid - 1.96 * sig_fused)
     dbh_hi = max(dbh_mid, dbh_mid + 1.96 * sig_fused)
 
