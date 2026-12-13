@@ -171,7 +171,13 @@ def extract_json_marker(logs_text: str, marker: str = '===RESULT_JSON') -> dict[
     i1 = logs_text.find(e_tag, i0 + len(b_tag))
     if i1 < 0:
         return None
-    return json.loads(logs_text[i0 + len(b_tag):i1].strip())
+    raw = logs_text[i0 + len(b_tag):i1].strip()
+    for cand in (raw, raw.replace('\r', '').replace('\n', '')):
+        try:
+            return json.loads(cand)
+        except json.JSONDecodeError:
+            continue
+    return None
 
 
 def wait_and_finalize(
