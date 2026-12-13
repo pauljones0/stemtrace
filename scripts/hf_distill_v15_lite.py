@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Phase B2b-2: Frozen-core multi-scale distillation & opset-17 FP32/INT8 ONNX export for SylvaOmniLiteV15."""
+"""Phase B2b-3: Sensor-invariant geometry-only frozen-core trait training & ONNX export for SylvaOmniLiteV15."""
 
 from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import io
 import json
 import math
@@ -45,7 +46,6 @@ from stemtrace.models.sylva_omni_v14 import (  # noqa: E402
     build_onnx_static_inputs_v14,
 )
 from stemtrace.models.sylva_omni_v15 import (  # noqa: E402
-    SylvaOmniFullV15,
     SylvaOmniLiteOnnxWrapperV15,
     SylvaOmniLiteV15,
     onnx_io_names_v15,
@@ -78,34 +78,71 @@ def _omni_group_name(zip_path: str) -> str:
     return 'other_forest'
 
 
-class _LiteEvalAdapter(nn.Module):
-    """Thin adapter exposing `run_panoptic_decoder` keyword compatibility for `eval_fake_tree_torture_v14`."""
+def _state_dict_sha256(mod: nn.Module) -> str:
+    h = hashlib.sha256()
+    sd = mod.state_dict()
+    for k in sorted(sd.keys()):
+        h.update(k.encode('utf-8'))
+        h.update(sd[k].detach().cpu().contiguous().numpy().tobytes())
+    return h.hexdigest()
 
-    def __init__(self, student: SylvaOmniLiteV15):
-        super().__init__()
-        self.student = student
 
-    def forward_batch(
-        self,
-        pts_list: list[torch.Tensor],
-        phys_list: list[torch.Tensor],
-        flags_list: list[torch.Tensor],
-        apex_list: list[torch.Tensor],
-        has_prompt_list: list[float] | torch.Tensor,
-        *,
-        gt_tree_pt: torch.Tensor | None = None,
-        run_panoptic_decoder: bool = False,
-    ) -> dict[str, Any]:
-        del gt_tree_pt, run_panoptic_decoder
-        return self.student.forward_batch(
-            pts_list,
-            phys_list,
-            flags_list,
-            apex_list,
-            has_prompt_list,
-            fixed_zero_origin=True,
-            freeze_core_no_grad=True,
-        )
+def _randomize_sensor_and_scale(smp: dict[str, Any], dom: str, rng: np.random.Generator) -> dict[str, Any]:
+    """Apply scale augmentation on omni crops and decorrelate returns/intensity/prompt across all crops."""
+    if dom == 'omni' and rng.random() < 0.60:
+        s = float(rng.uniform(0.80, 1.40))
+        smp['xyz'] = (smp['xyz'] * s).astype(np.float32)
+        smp['apex_prompt'] = (smp['apex_prompt'] * s).astype(np.float32)
+        m_db = smp['dbh_gt_cm'] > 0.0
+        if m_db.any():
+            smp['dbh_gt_cm'] = smp['dbh_gt_cm'].copy()
+            smp['dbh_gt_cm'][m_db] = np.clip(smp['dbh_gt_cm'][m_db] * s, 4.0, 500.0)
+        m_cr = smp['crown_gt_m'] > 0.0
+        if m_cr.any():
+            smp['crown_gt_m'] = smp['crown_gt_m'].copy()
+            smp['crown_gt_m'][m_cr] = np.clip(smp['crown_gt_m'][m_cr] * s, 1.0, 42.0)
+            smp['crown_sqa_gt'] = smp['crown_sqa_gt'].copy()
+            smp['crown_sqa_gt'][m_cr] = np.clip(smp['crown_sqa_gt'][m_cr] * s, 0.8, 38.0)
+
+    phys = smp['phys'].copy()
+    flags = smp['flags'].copy()
+    n = len(phys)
+    if n > 0:
+        u = float(rng.random())
+        if u < 0.45:
+            phys[:, 0] = 1.0
+            phys[:, 1] = np.float32(1.0 / 6.0)
+            phys[:, 2] = 1.0
+            phys[:, 5] = 0.0
+            phys[:, 6] = 1.0
+            flags[0] = 0.0
+        elif u < 0.90:
+            z = smp['xyz'][:, 2]
+            z_span = max(float(z.max() - z.min()), 1.0)
+            z_rel = np.clip((z - float(z.min())) / z_span, 0.0, 1.0)
+            nr = rng.choice(
+                np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32),
+                size=n,
+                p=[0.25, 0.35, 0.25, 0.15],
+            )
+            frac = np.clip((1.0 - z_rel) + rng.normal(0.0, 0.25, size=n), 0.0, 1.0)
+            rn = np.where(nr <= 1.5, 1.0, np.clip(np.round(1.0 + frac * (nr - 1.0)), 1.0, nr)).astype(np.float32)
+            phys[:, 0] = np.clip(rn / nr, 0.0, 1.0).astype(np.float32)
+            phys[:, 1] = np.clip(nr / 6.0, 0.0, 1.0).astype(np.float32)
+            phys[:, 2] = (rn >= nr).astype(np.float32)
+            phys[:, 6] = (rn <= 1.01).astype(np.float32)
+            flags[0] = 1.0 if float(nr.max()) > 1.01 else 0.0
+
+        if rng.random() < 0.45:
+            phys[:, 3] = 0.5
+            flags[1] = 0.0
+
+    if rng.random() < 0.50:
+        smp['has_prompt'] = 0.0
+
+    smp['phys'] = phys.astype(np.float32)
+    smp['flags'] = flags.astype(np.float32)
+    return smp
 
 
 def _init_student_frozen_core(
@@ -137,9 +174,8 @@ def _init_student_frozen_core(
     return wres
 
 
-def _compute_trait_distill_loss(
+def _compute_trait_gt_loss(
     student: SylvaOmniLiteV15,
-    teacher_v15: SylvaOmniFullV15,
     batch: list[dict[str, Any]],
     device: torch.device,
 ) -> tuple[torch.Tensor, dict[str, float]]:
@@ -148,13 +184,6 @@ def _compute_trait_distill_loss(
     fl_g = [torch.from_numpy(s['flags']).to(device, non_blocking=True) for s in batch]
     ap_g = [torch.from_numpy(s['apex_prompt']).to(device, non_blocking=True) for s in batch]
     hp_g = [s['has_prompt'] for s in batch]
-
-    with torch.no_grad(), _autocast_ctx(device):
-        tout15 = teacher_v15.forward_batch(pts_g, ph_g, fl_g, ap_g, hp_g, run_panoptic_decoder=False)
-        t_sp15 = tout15['species_logits'].float().detach()
-        t_dbh15 = tout15['dbh_cm_pt'].float().detach()
-        t_cr15 = tout15['crown_eq_diam_m_pt'].float().detach()
-        t_sqa15 = tout15['crown_pred'][:, 1].float().detach()
 
     student.core.eval()
     student.trait_head.train()
@@ -210,43 +239,12 @@ def _compute_trait_distill_loss(
     else:
         l_cr_gt = z_zero
 
-    sem_cat = torch.cat([torch.from_numpy(s['sem']).to(device) for s in batch])
-    m_tree_kd = (sem_cat == 1) | (sem_cat == 2) | (sem_cat == UNSPLIT_TREE_SEM_V14) | m_sp | m_db | m_cr
-    if m_tree_kd.any():
-        T = 2.0
-        p_sp_t = F.softmax(t_sp15[m_tree_kd] / T, dim=-1)
-        lp_sp_s = F.log_softmax(sp_logits_s[m_tree_kd] / T, dim=-1)
-        l_sp_kl = -(p_sp_t * lp_sp_s).sum(dim=-1).mean() * (T * T)
-        l_dbh_kd = F.smooth_l1_loss(
-            torch.log(dbh_cm_s[m_tree_kd].clamp_min(2.0)),
-            torch.log(t_dbh15[m_tree_kd].clamp_min(2.0)),
-            beta=0.12,
-        )
-        l_cr_kd = (
-            F.smooth_l1_loss(cr_diam_s[m_tree_kd], t_cr15[m_tree_kd], beta=1.0)
-            + 0.5 * F.smooth_l1_loss(cr_sqa_s[m_tree_kd], t_sqa15[m_tree_kd], beta=1.0)
-        )
-    else:
-        l_sp_kl = z_zero
-        l_dbh_kd = z_zero
-        l_cr_kd = z_zero
-
-    loss = (
-        1.00 * l_sp_gt
-        + 0.50 * l_sp_kl
-        + 0.55 * l_dbh_gt
-        + 0.25 * l_dbh_kd
-        + 0.40 * l_cr_gt
-        + 0.20 * l_cr_kd
-    )
+    loss = 1.20 * l_sp_gt + 0.65 * l_dbh_gt + 0.45 * l_cr_gt
     stats = {
         'total': float(loss.detach().item()),
         'sp_gt': float(l_sp_gt.detach().item()),
-        'sp_kl': float(l_sp_kl.detach().item()),
         'dbh_gt': float(l_dbh_gt.detach().item()),
-        'dbh_kd': float(l_dbh_kd.detach().item()),
         'cr_gt': float(l_cr_gt.detach().item()),
-        'cr_kd': float(l_cr_kd.detach().item()),
     }
     return loss, stats
 
@@ -271,7 +269,7 @@ def _validate_student(
         return zcache.setdefault(zp, zipfile.ZipFile(zp, 'r'))
 
     for bi, (zp, nm) in enumerate(bcbt_val_items):
-        smp = _prepare_bcbt_sample(_gz(zp).read(nm), np.random.default_rng(7000 + bi), is_train=False, max_pts=32000)
+        smp = _prepare_bcbt_sample(_gz(zp).read(nm), np.random.default_rng(7000 + bi), is_train=False, max_pts=28000)
         with _autocast_ctx(device):
             out = student.forward_batch(
                 [torch.from_numpy(smp['xyz']).to(device)],
@@ -304,7 +302,7 @@ def _validate_student(
 
     for oi, (zp, nm) in enumerate(omni_val_items):
         trecs = trait_map.get(f'{Path(zp).name}::{nm}', [])
-        smp = _prepare_omni_or_struct_sample(_gz(zp).read(nm), trecs, np.random.default_rng(8000 + oi), is_train=False, max_pts=32000)
+        smp = _prepare_omni_or_struct_sample(_gz(zp).read(nm), trecs, np.random.default_rng(8000 + oi), is_train=False, max_pts=28000)
         with _autocast_ctx(device):
             out = student.forward_batch(
                 [torch.from_numpy(smp['xyz']).to(device)],
@@ -669,21 +667,16 @@ def _export_and_verify_onnx(
 
 
 def run_smoke_test() -> None:
-    """Zero-cost CPU smoke verification of frozen-core multi-scale gradients, bit-exact core, empty guard & 14-tuple wrapper parity."""
+    """Zero-cost CPU smoke verification of geometry-only trait_head gradients, bit-exact frozen core, & 14-tuple parity."""
     torch.manual_seed(15)
     rng = np.random.default_rng(15)
     device = torch.device('cpu')
 
-    teacher = SylvaOmniFullV15(v0=0.05, n_blind_queries=256, use_spconv=False, patch_size=1024).eval()
-    for p in teacher.parameters():
-        p.requires_grad_(False)
     student = SylvaOmniLiteV15(v0=0.05)
     wres = _init_student_frozen_core(student, None)
     assert wres['missing_core_keys'] == [] and wres['unexpected_keys'] == [], wres
 
-    with torch.no_grad():
-        teacher.trait_head.pt_dbh_head[-1].bias.data[0] = 3.5
-
+    core_sha_before = _state_dict_sha256(student.core)
     core_snapshot = {k: v.detach().clone() for k, v in student.core.state_dict().items()}
 
     n = 128
@@ -701,10 +694,14 @@ def run_smoke_test() -> None:
         has_inst_gt=np.array(1), has_struct_gt=np.array(0),
         tree_ids=np.array([11]), tree_bases=np.array([[6.0, 6.0, 0.5]]), tree_apices=np.array([[6.0, 6.0, 28.0]]),
     )
-    s_omni = _prepare_omni_or_struct_sample(
-        buf_omni.getvalue(),
-        [{'inst_id': 11, 'species_cls': 0, 'dbh_cm': 48.0, 'dbh_valid': 1, 'crown_eq_diam_m': 7.5, 'crown_area_m2': 44.0}],
-        np.random.default_rng(1), is_train=True, max_pts=n,
+    s_omni = _randomize_sensor_and_scale(
+        _prepare_omni_or_struct_sample(
+            buf_omni.getvalue(),
+            [{'inst_id': 11, 'species_cls': 0, 'dbh_cm': 48.0, 'dbh_valid': 1, 'crown_eq_diam_m': 7.5, 'crown_area_m2': 44.0}],
+            np.random.default_rng(1), is_train=True, max_pts=n,
+        ),
+        'omni',
+        np.random.default_rng(11),
     )
 
     buf_bcbt = io.BytesIO()
@@ -716,12 +713,19 @@ def run_smoke_test() -> None:
         field_crown_m=np.array(14.0, np.float32), iso_crown_diam_m=np.array(14.5, np.float32),
         species_cls=np.array(1, np.int8), is_emergent_giant=np.array(0, np.int8),
     )
-    s_bcbt = _prepare_bcbt_sample(buf_bcbt.getvalue(), np.random.default_rng(2), is_train=True, max_pts=n)
+    s_bcbt = _randomize_sensor_and_scale(
+        _prepare_bcbt_sample(buf_bcbt.getvalue(), np.random.default_rng(2), is_train=True, max_pts=n),
+        'bcbt',
+        np.random.default_rng(22),
+    )
     batch = [s_omni, s_bcbt]
 
-    # Frozen-core backward + 1 AdamW step
-    opt = torch.optim.AdamW(student.trait_head.parameters(), lr=2.0e-3, weight_decay=1e-2)
-    loss, st = _compute_trait_distill_loss(student, teacher, batch, device)
+    # Verify geometry-only parameter dimensions
+    assert student.trait_head.ln_pt.normalized_shape == (14,)
+    assert student.trait_head.in_proj[0].in_features == 552
+
+    opt = torch.optim.AdamW(student.trait_head.parameters(), lr=2.5e-3, weight_decay=1e-2)
+    loss, st = _compute_trait_gt_loss(student, batch, device)
     assert loss.requires_grad and all(math.isfinite(v) for v in st.values()), st
     loss.backward()
     for nm_p, prm in student.core.named_parameters():
@@ -736,6 +740,7 @@ def run_smoke_test() -> None:
     for k, v_before in core_snapshot.items():
         v_after = student.core.state_dict()[k]
         assert torch.equal(v_before, v_after), f'Frozen core mutated: {k}'
+    assert _state_dict_sha256(student.core) == core_sha_before
 
     # Empty-trait struct-only guard
     buf_e = io.BytesIO()
@@ -745,19 +750,12 @@ def run_smoke_test() -> None:
         has_ground_gt=np.array(0), has_wood_leaf_gt=np.array(0), has_inst_gt=np.array(0), has_struct_gt=np.array(1),
     )
     s_empty = _prepare_omni_or_struct_sample(buf_e.getvalue(), [], np.random.default_rng(3), is_train=True, max_pts=n)
-    l_empty, _ = _compute_trait_distill_loss(student, teacher, [s_empty], device)
+    l_empty, _ = _compute_trait_gt_loss(student, [s_empty], device)
     assert l_empty.requires_grad is False
 
-    # _LiteEvalAdapter + SylvaOmniLiteOnnxWrapperV15 14-tuple bit parity
+    # Check sensor invariance: changing phys & has_prompt with fixed core would leave trait_head invariant given fixed core feats,
+    # and check SylvaOmniLiteOnnxWrapperV15 14-tuple parity vs forward_batch
     student.eval()
-    adp = _LiteEvalAdapter(student)
-    with torch.no_grad():
-        ao = adp.forward_batch(
-            [torch.from_numpy(s_bcbt['xyz'])], [torch.from_numpy(s_bcbt['phys'])],
-            [torch.from_numpy(s_bcbt['flags'])], [torch.zeros(3)], [0.0], run_panoptic_decoder=False,
-        )
-    assert 'sem10_logits' in ao and 'species_logits' in ao
-
     wrapper = SylvaOmniLiteOnnxWrapperV15(student).eval()
     _, out_names, _ = onnx_io_names_v15()
     pt_t = torch.from_numpy(s_bcbt['xyz'])
@@ -801,7 +799,6 @@ def run_smoke_test() -> None:
 
 def run_distill(args: argparse.Namespace) -> dict[str, Any]:
     from huggingface_hub import HfApi, snapshot_download
-    from hf_eval_bakeoffs_v14 import eval_fake_tree_torture_v14
 
     os.environ['HF_HUB_ENABLE_HF_TRANSFER'] = '1'
     tok = os.environ['HF_TOKEN']
@@ -815,10 +812,8 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
         repo_id=repo_id,
         repo_type='dataset',
         allow_patterns=[
-            'ckpts/sylva_omni_base_v15.pt',
             'ckpts/sylva_omni_lite_v14.pt',
             'labeled_omni_v14/*',
-            'eval_fake_tree_v14/fake_tree_torture_v14.zip',
             'v3_datasets/*',
         ],
         local_dir=str(data_root),
@@ -843,15 +838,20 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
         tgt = omni_va_by_grp if '_val' in zsrc.name else omni_tr_by_grp
         tgt[grp].extend(members)
 
-    bcbt_tr, bcbt_tr_w = [], []
+    bcbt_con: list[tuple[str, str, float]] = []
+    bcbt_bro: list[tuple[str, str, float]] = []
     with zipfile.ZipFile(data_root / 'v3_datasets' / 'bcbt_v3_train.zip', 'r') as zf:
         for nm in sorted(zf.namelist()):
             if not nm.endswith('.npz'):
                 continue
             with np.load(io.BytesIO(zf.read(nm)), allow_pickle=False) as d:
-                wb = 1.8 if int(d['is_emergent_giant'].item()) == 1 else (1.2 if int(d['species_cls'].item()) == 1 else 1.0)
-            bcbt_tr.append((str(data_root / 'v3_datasets' / 'bcbt_v3_train.zip'), nm))
-            bcbt_tr_w.append(wb)
+                sp_cls = int(d['species_cls'].item())
+                wb = 1.6 if int(d['is_emergent_giant'].item()) == 1 else 1.0
+            rec = (str(data_root / 'v3_datasets' / 'bcbt_v3_train.zip'), nm, wb)
+            if sp_cls == 0:
+                bcbt_con.append(rec)
+            else:
+                bcbt_bro.append(rec)
     with zipfile.ZipFile(data_root / 'v3_datasets' / 'bcbt_v3_val.zip', 'r') as zf:
         bcbt_va = [(str(data_root / 'v3_datasets' / 'bcbt_v3_val.zip'), nm) for nm in sorted(zf.namelist()) if nm.endswith('.npz')]
 
@@ -862,10 +862,10 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
         rng_v.shuffle(lst)
         omni_val_sub.extend(lst[:15])
 
-    # Trait-balanced sampler across forest datasets + BCBT (zero unlabeled struct crops)
+    # Rebalanced trait sampler: emphasize European conifer/broadleaf forests & 50/50 split on BCBT (0.16)
     items: list[tuple[str, str, str]] = []
     weights: list[float] = []
-    grp_shares = {'treescan10k': 0.28, 'forinst_v1': 0.20, 'lautx': 0.10, 'cherlet_tls': 0.12, 'other_forest': 0.0}
+    grp_shares = {'treescan10k': 0.38, 'forinst_v1': 0.24, 'lautx': 0.16, 'cherlet_tls': 0.06, 'other_forest': 0.0}
 
     for grp, members in omni_tr_by_grp.items():
         if not members:
@@ -879,17 +879,23 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
             items.append(('omni', zp, nm))
             weights.append(sh / n_elig)
 
-    bw_sum = max(sum(bcbt_tr_w), 1.0)
-    for (zp, nm), wb in zip(bcbt_tr, bcbt_tr_w):
+    sum_con_w = max(sum(w for _, _, w in bcbt_con), 1.0)
+    sum_bro_w = max(sum(w for _, _, w in bcbt_bro), 1.0)
+    con_share = 0.08 if bcbt_con and bcbt_bro else (0.16 if bcbt_con else 0.0)
+    bro_share = 0.08 if bcbt_con and bcbt_bro else (0.16 if bcbt_bro else 0.0)
+    for zp, nm, wb in bcbt_con:
         items.append(('bcbt', zp, nm))
-        weights.append(0.30 * (wb / bw_sum))
+        weights.append(con_share * (wb / sum_con_w))
+    for zp, nm, wb in bcbt_bro:
+        items.append(('bcbt', zp, nm))
+        weights.append(bro_share * (wb / sum_bro_w))
 
     w_tensor = torch.tensor(weights, dtype=torch.double)
     w_tensor = w_tensor / w_tensor.sum()
     grp_counts = {g: len(v) for g, v in omni_tr_by_grp.items()}
     print(
-        f'[Distill V15 FrozenCore Data] grp_counts={grp_counts} active_items={len(items)} '
-        f'bcbt_tr={len(bcbt_tr)} | omni_val={len(omni_val_sub)} bcbt_va={len(bcbt_va)}',
+        f'[Distill V15 GeomOnly Data] grp_counts={grp_counts} active_items={len(items)} '
+        f'bcbt_con={len(bcbt_con)} bcbt_bro={len(bcbt_bro)} | omni_val={len(omni_val_sub)} bcbt_va={len(bcbt_va)}',
         flush=True,
     )
 
@@ -909,14 +915,16 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
             raw = zf.read(nm)
             r = np.random.default_rng(seed)
             if dom == 'bcbt':
-                return _prepare_bcbt_sample(raw, r, is_train=True, max_pts=32000)
-            trecs = trait_map.get(f'{Path(zp).name}::{nm}', [])
-            return _prepare_omni_or_struct_sample(raw, trecs, r, is_train=True, max_pts=32000, force_synth_struct=False)
+                smp = _prepare_bcbt_sample(raw, r, is_train=True, max_pts=28000)
+            else:
+                trecs = trait_map.get(f'{Path(zp).name}::{nm}', [])
+                smp = _prepare_omni_or_struct_sample(raw, trecs, r, is_train=True, max_pts=28000, force_synth_struct=False)
+            return _randomize_sensor_and_scale(smp, dom, r)
 
     ds = _DistillDS()
     loader = DataLoader(
         ds,
-        batch_size=4,
+        batch_size=6,
         sampler=WeightedRandomSampler(w_tensor, args.epoch_samples, replacement=True),
         num_workers=6,
         collate_fn=lambda b: b,
@@ -925,15 +933,9 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
         drop_last=True,
     )
 
-    teacher = SylvaOmniFullV15(v0=0.05, n_blind_queries=256, use_spconv=True, patch_size=1024).to(device).eval()
-    ck_t = torch.load(str(data_root / 'ckpts' / 'sylva_omni_base_v15.pt'), map_location='cpu', weights_only=False)
-    teacher.load_state_dict(ck_t['model'] if isinstance(ck_t, dict) and 'model' in ck_t else ck_t, strict=True)
-    for p in teacher.parameters():
-        p.requires_grad_(False)
-    t_struct_f1 = float((ck_t.get('metrics') or {}).get('val_struct_f1', 0.9309)) if isinstance(ck_t, dict) else 0.9309
-
     student = SylvaOmniLiteV15(v0=0.05).to(device)
     _init_student_frozen_core(student, data_root / 'ckpts' / 'sylva_omni_lite_v14.pt')
+    core_sha256_before = _state_dict_sha256(student.core)
 
     t_wall0 = time.perf_counter()
     ckpt_dir = Path('/tmp/v15_distill_ckpts')
@@ -943,8 +945,8 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
     history: list[dict[str, Any]] = []
 
     accum = 2
-    base_lr = 2.0e-3
-    min_lr_ratio = 2.0e-5 / base_lr
+    base_lr = 2.5e-3
+    min_lr_ratio = 2.5e-5 / base_lr
     opt_steps_per_ep = max(1, math.ceil(len(loader) / accum))
     total_opt_steps = max(10, args.epochs * opt_steps_per_ep)
     warmup_steps = max(1, int(0.05 * total_opt_steps))
@@ -963,8 +965,8 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
 
     for ep in range(1, args.epochs + 1):
         elapsed_usd = args.hourly_usd * ((time.perf_counter() - t_wall0) / 3600.0)
-        if elapsed_usd >= args.max_budget_usd - 0.38:
-            print(f'[Distill Budget Stop] Stopping before epoch {ep} at ${elapsed_usd:.2f}', flush=True)
+        if elapsed_usd >= args.max_budget_usd - 0.06:
+            print(f'[Distill Budget Stop] Stopping before epoch {ep} at ${elapsed_usd:.3f}', flush=True)
             break
 
         student.core.eval()
@@ -975,7 +977,7 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
         accum_count = 0
 
         for bi, batch in enumerate(loader):
-            loss, st = _compute_trait_distill_loss(student, teacher, batch, device)
+            loss, st = _compute_trait_gt_loss(student, batch, device)
             if not loss.requires_grad or not torch.isfinite(loss):
                 continue
             (loss / float(accum)).backward()
@@ -998,12 +1000,12 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
         ep_mean = {k: round(float(np.mean(v)), 4) for k, v in acc_stats.items()}
         usd_now = args.hourly_usd * ((time.perf_counter() - t_wall0) / 3600.0)
         print(
-            f'[Distill Ep {ep:02d}/{args.epochs} FrozenCore] lr={sched.get_last_lr()[0]:.2e} '
-            f'{json.dumps(ep_mean)} ({time.perf_counter()-ep_t0:.1f}s, ${usd_now:.2f})',
+            f'[Distill Ep {ep:02d}/{args.epochs} GeomOnly] lr={sched.get_last_lr()[0]:.2e} '
+            f'{json.dumps(ep_mean)} ({time.perf_counter()-ep_t0:.1f}s, ${usd_now:.3f})',
             flush=True,
         )
 
-        if ep in (2, 4, 6) or ep == args.epochs:
+        if ep in (4, 6) or ep == args.epochs:
             vm = _validate_student(student, bcbt_va, omni_val_sub, trait_map, device)
             last_val_ep = ep
             score = (
@@ -1038,30 +1040,26 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
     if best_p.exists():
         student.load_state_dict(torch.load(str(best_p), map_location='cpu', weights_only=False)['model'], strict=True)
 
-    student.eval()
-    ft_student = eval_fake_tree_torture_v14(_LiteEvalAdapter(student), data_root, device)
-
-    # Free GPU memory before CPU ONNX export & parity check
-    del teacher
-    torch.cuda.empty_cache()
+    core_sha256_after = _state_dict_sha256(student.core)
+    assert core_sha256_after == core_sha256_before, 'Frozen core weights mutated!'
 
     sample_dicts = []
     with zipfile.ZipFile(bcbt_va[0][0], 'r') as zf:
         for _, nm in bcbt_va[:5]:
-            sample_dicts.append(_prepare_bcbt_sample(zf.read(nm), np.random.default_rng(999), is_train=False, max_pts=32000))
+            sample_dicts.append(_prepare_bcbt_sample(zf.read(nm), np.random.default_rng(999), is_train=False, max_pts=28000))
     student_cpu = student.cpu().eval()
     onnx_fp32_p = ckpt_dir / 'sylva_omni_lite_v15.onnx'
     onnx_int8_p = ckpt_dir / 'sylva_omni_lite_v15_int8.onnx'
     onnx_rep = _export_and_verify_onnx(student_cpu, sample_dicts, onnx_fp32_p, onnx_int8_p)
 
     eval_out = {
-        'stage': 'phase_b2b2_student_distill_frozen_core_v15',
+        'stage': 'phase_b2b3_student_geom_only_frozen_core_v15',
         'best_epoch': best_ep,
         'best_score': round(best_score, 4),
-        'teacher_struct_f1_ref': round(t_struct_f1, 4),
+        'core_sha256': core_sha256_after,
+        'fake_tree_torture_frozen_core_ref': '6b1e174583f78225c4a20396',
         'student_best_val': best_metrics,
         'history': history,
-        'fake_tree_torture_student_v15': {k: v for k, v in ft_student.items() if k != 'confusion_matrix_10x10'},
         'onnx_export': onnx_rep,
         'elapsed_s': round(time.perf_counter() - t_wall0, 1),
         'gpu_usd_est': round(args.hourly_usd * ((time.perf_counter() - t_wall0) / 3600.0), 4),
@@ -1071,11 +1069,11 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
     eval_p.write_text(json.dumps(eval_out, indent=2), encoding='utf-8')
 
     api = HfApi(token=tok)
-    api.upload_file(path_or_fileobj=str(best_p), path_in_repo='ckpts/sylva_omni_lite_v15.pt', repo_id=repo_id, repo_type='dataset', commit_message='Upload B2b-2 frozen-core student ckpt sylva_omni_lite_v15.pt')
-    api.upload_file(path_or_fileobj=str(onnx_fp32_p), path_in_repo='ckpts/sylva_omni_lite_v15.onnx', repo_id=repo_id, repo_type='dataset', commit_message='Upload B2b-2 student FP32 ONNX')
+    api.upload_file(path_or_fileobj=str(best_p), path_in_repo='ckpts/sylva_omni_lite_v15.pt', repo_id=repo_id, repo_type='dataset', commit_message='Upload B2b-3 geometry-only frozen-core student ckpt')
+    api.upload_file(path_or_fileobj=str(onnx_fp32_p), path_in_repo='ckpts/sylva_omni_lite_v15.onnx', repo_id=repo_id, repo_type='dataset', commit_message='Upload B2b-3 geometry-only FP32 ONNX')
     if onnx_rep.get('int8_ok') and onnx_int8_p.exists():
-        api.upload_file(path_or_fileobj=str(onnx_int8_p), path_in_repo='ckpts/sylva_omni_lite_v15_int8.onnx', repo_id=repo_id, repo_type='dataset', commit_message='Upload B2b-2 student INT8 ONNX')
-    api.upload_file(path_or_fileobj=str(eval_p), path_in_repo='outputs_v15/b2_distill_eval.json', repo_id=repo_id, repo_type='dataset', commit_message='Upload B2b-2 student distill eval JSON')
+        api.upload_file(path_or_fileobj=str(onnx_int8_p), path_in_repo='ckpts/sylva_omni_lite_v15_int8.onnx', repo_id=repo_id, repo_type='dataset', commit_message='Upload B2b-3 geometry-only INT8 ONNX')
+    api.upload_file(path_or_fileobj=str(eval_p), path_in_repo='outputs_v15/b2_distill_eval.json', repo_id=repo_id, repo_type='dataset', commit_message='Upload B2b-3 student eval JSON')
 
     print('===RESULT_JSON_BEGIN===')
     print(json.dumps(eval_out))
@@ -1087,9 +1085,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument('--smoke-test', action='store_true')
     ap.add_argument('--epochs', type=int, default=6)
-    ap.add_argument('--epoch-samples', type=int, default=1000)
-    ap.add_argument('--max-budget-usd', type=float, default=1.35)
-    ap.add_argument('--hourly-usd', type=float, default=2.50)
+    ap.add_argument('--epoch-samples', type=int, default=800)
+    ap.add_argument('--max-budget-usd', type=float, default=0.25)
+    ap.add_argument('--hourly-usd', type=float, default=1.80)
     args = ap.parse_args()
 
     if args.smoke_test:

@@ -6,7 +6,13 @@ import unittest
 
 import numpy as np
 
-from stemtrace.models.onnx_runtime import SylvaOmniLiteV15OnnxRunner, default_lite_v14_onnx_path
+from stemtrace.models.onnx_runtime import (
+    SylvaOmniLiteV14OnnxRunner,
+    SylvaOmniLiteV15OnnxRunner,
+    default_lite_v14_onnx_path,
+    default_lite_v15_int8_onnx_path,
+    default_lite_v15_onnx_path,
+)
 from stemtrace.physics.crown_metrics_v15 import extract_crown_metrics_v15
 from stemtrace.physics.dbh_biomass_v15 import (
     estimate_dbh_and_biomass_v15,
@@ -268,7 +274,7 @@ class TestV15Core(unittest.TestCase):
         if not v14_p.exists():
             self.skipTest(f'Missing bundled v14 ONNX fallback fixture: {v14_p}')
 
-        runner = SylvaOmniLiteV15OnnxRunner(providers=['CPUExecutionProvider'], fallback_to_v14=True)
+        runner = SylvaOmniLiteV15OnnxRunner(onnx_path=v14_p, providers=['CPUExecutionProvider'], fallback_to_v14=True)
         self.assertTrue(runner.available)
         self.assertFalse(runner.has_v3_traits)
 
@@ -288,6 +294,59 @@ class TestV15Core(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(out['sem10_probs'])))
         self.assertTrue(np.all(np.isfinite(out['stem_xy'])))
         self.assertTrue(np.all(np.isfinite(out['apex_xyz'])))
+
+    def test_onnx_v15_runner_live_v15_traits_and_frozen_core_parity(self) -> None:
+        v15_p = default_lite_v15_onnx_path()
+        if not v15_p.exists():
+            self.skipTest(f'Missing v15 FP32 ONNX weights: {v15_p}')
+
+        rng = np.random.default_rng(1505)
+        n = 256
+        pts = np.column_stack((
+            rng.uniform(-8.0, 8.0, n),
+            rng.uniform(-8.0, 8.0, n),
+            rng.uniform(0.0, 24.0, n),
+        )).astype(np.float32)
+        phys = np.tile(np.array([1.0, 1.0 / 6.0, 1.0, 0.35, 0.5, 0.0, 1.0], dtype=np.float32), (n, 1))
+        flags = np.array([1.0, 1.0], dtype=np.float32)
+
+        runner = SylvaOmniLiteV15OnnxRunner(providers=['CPUExecutionProvider'])
+        self.assertTrue(runner.available)
+        self.assertTrue(runner.has_v3_traits)
+
+        out = runner.predict_crop(pts, phys, flags, has_prompt=0.0, tta_folds=1)
+        self.assertTrue(out['has_v3_traits'])
+        self.assertEqual(out['species_probs'].shape, (n, 2))
+        self.assertTrue(np.all(np.isfinite(out['species_probs'])))
+        self.assertTrue(np.allclose(out['species_probs'].sum(axis=-1), 1.0, atol=1e-4))
+        self.assertEqual(out['dbh_cm_pt'].shape, (n,))
+        self.assertTrue(np.all(np.isfinite(out['dbh_cm_pt'])))
+        self.assertGreaterEqual(float(out['dbh_cm_pt'].min()), 2.5)
+        self.assertLessEqual(float(out['dbh_cm_pt'].max()), 700.0)
+        self.assertEqual(out['crown_eq_diam_m_pt'].shape, (n,))
+        self.assertTrue(np.all(np.isfinite(out['crown_eq_diam_m_pt'])))
+        self.assertGreater(float(out['crown_eq_diam_m_pt'].min()), 0.0)
+        self.assertEqual(out['crown_area_m2_pt'].shape, (n,))
+        self.assertTrue(np.all(np.isfinite(out['crown_area_m2_pt'])))
+        self.assertGreater(float(out['crown_area_m2_pt'].min()), 0.0)
+
+        v14_p = default_lite_v14_onnx_path()
+        if v14_p.exists():
+            runner14 = SylvaOmniLiteV14OnnxRunner(onnx_path=v14_p, providers=['CPUExecutionProvider'])
+            out14 = runner14.predict_crop(pts, phys, flags, has_prompt=0.0, tta_folds=1)
+            sem_diff = float(np.max(np.abs(out['sem10_probs'] - out14['sem10_probs'])))
+            self.assertLess(sem_diff, 1e-4, f'Frozen-core parity drift: {sem_diff}')
+
+        v15_i8_p = default_lite_v15_int8_onnx_path()
+        if v15_i8_p.exists():
+            runner_i8 = SylvaOmniLiteV15OnnxRunner(onnx_path=v15_i8_p, providers=['CPUExecutionProvider'])
+            self.assertTrue(runner_i8.has_v3_traits)
+            out_i8 = runner_i8.predict_crop(pts, phys, flags, has_prompt=0.0, tta_folds=1)
+            self.assertTrue(out_i8['has_v3_traits'])
+            self.assertTrue(np.all(np.isfinite(out_i8['sem10_probs'])))
+            self.assertTrue(np.all(np.isfinite(out_i8['species_probs'])))
+            self.assertTrue(np.all(np.isfinite(out_i8['dbh_cm_pt'])))
+            self.assertTrue(np.all(np.isfinite(out_i8['crown_eq_diam_m_pt'])))
 
     def test_noise_veto_preserves_single_pass_high_cbh_conifer(self) -> None:
         rng = np.random.default_rng(1506)

@@ -63,18 +63,18 @@ class TreeTraitHeadV15(nn.Module):
 
 
 class MultiScaleTraitHeadV15(nn.Module):
-    """Multi-scale student trait head fusing h(128), d2(128), f3(256), pt_in(31), and geo_ms0(26)."""
+    """Multi-scale student trait head fusing geometry-only h(128), d2(128), f3(256), pt_geo(14), and geo_ms0(26)."""
 
     def __init__(self, hid_dim: int = 192):
         super().__init__()
         self.ln_h = nn.LayerNorm(128)
         self.ln_d2 = nn.LayerNorm(128)
         self.ln_f3 = nn.LayerNorm(256)
-        self.ln_pt = nn.LayerNorm(31)
+        self.ln_pt = nn.LayerNorm(14)
         self.ln_geo = nn.LayerNorm(26)
 
         self.in_proj = nn.Sequential(
-            nn.Linear(569, hid_dim),
+            nn.Linear(552, hid_dim),
             nn.LayerNorm(hid_dim),
             nn.GELU(),
         )
@@ -116,7 +116,7 @@ class MultiScaleTraitHeadV15(nn.Module):
         h: torch.Tensor,
         d2_pt: torch.Tensor,
         f3_pt: torch.Tensor,
-        pt_in: torch.Tensor,
+        pt_geo14: torch.Tensor,
         geo_ms0_pt: torch.Tensor,
     ) -> dict[str, torch.Tensor]:
         fused = torch.cat(
@@ -124,7 +124,7 @@ class MultiScaleTraitHeadV15(nn.Module):
                 self.ln_h(h),
                 self.ln_d2(d2_pt),
                 self.ln_f3(f3_pt),
-                self.ln_pt(pt_in),
+                self.ln_pt(pt_geo14[:, :14]),
                 self.ln_geo(geo_ms0_pt),
             ),
             dim=-1,
@@ -274,7 +274,7 @@ class SylvaOmniLiteV15(nn.Module):
                 out['pt_hidden_128'],
                 d2_pt,
                 f3_pt,
-                out['pt_in'],
+                out['pt_in'][:, :14],
                 out['geo_ms0_pt'],
             )
         )
@@ -345,7 +345,7 @@ class SylvaOmniLiteOnnxWrapperV15(nn.Module):
         st = c.stem_res_head(h)
         bs = c.base_head(h)
         apx = c.apex_head(h)
-        traits = self.trait_head(h, d2[inv_pt_v2], f3[inv_pt_v3], pt_in, geo_ms0_pt)
+        traits = self.trait_head(h, d2[inv_pt_v2], f3[inv_pt_v3], pt_in[:, :14], geo_ms0_pt)
         return (
             sem10_logits,
             c.inst_head(h).squeeze(-1),

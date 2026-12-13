@@ -307,10 +307,11 @@ def main() -> None:
         upload_v15_code_bundle(api)
 
     rate = HF_FLAVOR_HOURLY_USD[args.flavor]
-    internal_cap = max(0.50, float(args.max_usd) - 0.30)
+    internal_cap = max(0.15, float(args.max_usd) - 0.08)
     script_rel = JOB_SCRIPTS[args.job]
+    spconv_pkg = '"spconv-cu124" ' if args.job == 'teacher' else ''
     pkgs = (
-        '"spconv-cu124" "huggingface_hub>=0.34.0" "hf_transfer" '
+        f'{spconv_pkg}"huggingface_hub>=0.34.0" "hf_transfer" '
         '"onnx>=1.16.0" "onnxscript" "onnxruntime>=1.19.0" "scipy" "laspy" "lazrs" "requests"'
     )
     bash_cmd = (
