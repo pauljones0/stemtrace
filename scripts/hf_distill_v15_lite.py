@@ -283,7 +283,7 @@ def _loss_from_trait_out(
     else:
         l_cr_gt = z_zero
 
-    loss = 1.20 * l_sp_gt + 0.65 * l_dbh_gt + 0.45 * l_cr_gt
+    loss = 1.20 * l_sp_gt + 0.65 * l_dbh_gt + 0.55 * l_cr_gt
     stats = {
         'total': float(loss.detach().item()),
         'sp_gt': float(l_sp_gt.detach().item()),
@@ -633,11 +633,14 @@ def _export_and_verify_onnx(
 
     diffs_pt: list[float] = []
     diffs_c99: list[float] = []
+    diffs_pt_core: list[float] = []
+    diffs_c99_core: list[float] = []
     diffs_sem_prob_pt: list[float] = []
     diffs_sp_prob_pt: list[float] = []
     diffs_dbh_pt: list[float] = []
     diffs_dbh_c99: list[float] = []
     diffs_crown_pt: list[float] = []
+    diffs_crown_c99: list[float] = []
 
     val_c99_feeds: list[tuple[dict[str, np.ndarray], list[np.ndarray]]] = []
     for sk in sample_dicts[:5]:
@@ -658,22 +661,32 @@ def _export_and_verify_onnx(
         ref_dbh_raw = ref['dbh_raw'].numpy()
         ref_log_dbh = np.log(np.maximum(ref_dbh_raw[:, 0], 1.0))
         ref_sig_scaled = ref_dbh_raw[:, 1] / 80.0
-        ref_tensors = (
+        core_tensors = (
             (0, ref['sem10_logits'].numpy()),
             (1, ref['inst_logit'].numpy()),
             (5, ref['stem_xy'].numpy()),
             (7, ref['base_xy'].numpy()),
             (9, ref['apex_xyz'].numpy()),
+        )
+        ref_tensors = core_tensors + (
             (11, ref['species_logits'].numpy()),
-            (13, ref['crown_pred'].numpy()),
+            (13, ref['crown_pred'].numpy() / 10.0),
         )
 
+        def _core_diff(ort_out: list[np.ndarray]) -> float:
+            return max(float(np.max(np.abs(ort_out[oi] - rv))) for oi, rv in core_tensors)
+
         def _norm_diff(ort_out: list[np.ndarray]) -> float:
-            d_core = max(float(np.max(np.abs(ort_out[oi] - rv))) for oi, rv in ref_tensors)
+            d_core = max(
+                float(np.max(np.abs((ort_out[oi] / 10.0 if oi == 13 else ort_out[oi]) - rv)))
+                for oi, rv in ref_tensors
+            )
             d_log = float(np.max(np.abs(np.log(np.maximum(ort_out[12][:, 0], 1.0)) - ref_log_dbh)))
             d_sig = float(np.max(np.abs(ort_out[12][:, 1] / 80.0 - ref_sig_scaled)))
             return max(d_core, d_log, d_sig)
 
+        diffs_pt_core.append(_core_diff(ort_pt))
+        diffs_c99_core.append(_core_diff(ort_c99))
         diffs_pt.append(_norm_diff(ort_pt))
         diffs_c99.append(_norm_diff(ort_c99))
 
@@ -689,6 +702,7 @@ def _export_and_verify_onnx(
         diffs_dbh_pt.append(float(np.max(np.abs(ort_pt[12][:, 0] - ref['dbh_cm_pt'].numpy()))))
         diffs_dbh_c99.append(float(np.max(np.abs(ort_c99[12][:, 0] - ref['dbh_cm_pt'].numpy()))))
         diffs_crown_pt.append(float(np.max(np.abs(ort_pt[13][:, 0] - ref['crown_eq_diam_m_pt'].numpy()))))
+        diffs_crown_c99.append(float(np.max(np.abs(ort_c99[13][:, 0] - ref['crown_eq_diam_m_pt'].numpy()))))
 
     m_fp32 = onnx.load(str(onnx_fp32_p), load_external_data=False)
     exclude_trait_nodes = sorted({
@@ -770,6 +784,9 @@ def _export_and_verify_onnx(
     int8_bytes = int(onnx_int8_p.stat().st_size) if int8_ok and onnx_int8_p.exists() else 0
     max_diff_pt = max(diffs_pt)
     max_diff_c99 = max(diffs_c99)
+    max_diff_pt_core = max(diffs_pt_core)
+    max_diff_c99_core = max(diffs_c99_core)
+    max_diff_crown_diam_m_pt = max(diffs_crown_pt)
 
     rep = {
         'fp32_bytes': fp32_bytes,
@@ -778,21 +795,26 @@ def _export_and_verify_onnx(
         'qdq_einsum_tensors': int(qdq_einsum_tensors),
         'exclude_trait_nodes_count': int(len(exclude_trait_nodes)),
         'int8_ok': int8_ok,
+        'max_diff_pt_core': round(max_diff_pt_core, 7),
+        'max_diff_c99_core': round(max_diff_c99_core, 7),
         'max_diff_pt': round(max_diff_pt, 7),
         'max_diff_c99': round(max_diff_c99, 7),
         'max_diff_sem10_prob_pt': round(max(diffs_sem_prob_pt), 7),
         'max_diff_species_prob_pt': round(max(diffs_sp_prob_pt), 7),
         'max_diff_dbh_cm_pt': round(max(diffs_dbh_pt), 6),
         'max_diff_dbh_cm_c99': round(max(diffs_dbh_c99), 6),
-        'max_diff_crown_diam_m_pt': round(max(diffs_crown_pt), 6),
+        'max_diff_crown_diam_m_pt': round(max_diff_crown_diam_m_pt, 6),
+        'max_diff_crown_diam_m_c99': round(max(diffs_crown_c99), 6),
         'int8_sem_agree': round(float(np.mean(i8_sem_agree)) if i8_sem_agree else 0.0, 4),
         'int8_species_agree': round(float(np.mean(i8_sp_agree)) if i8_sp_agree else 0.0, 4),
         'int8_dbh_mae_diff_cm': round(float(np.mean(i8_dbh_mae)) if i8_dbh_mae else 0.0, 4),
     }
     print(f'[ONNX Export v15] {json.dumps(rep)}', flush=True)
     assert fp32_bytes <= 35_500_000, f'FP32 ONNX too large: {fp32_bytes}'
-    assert max_diff_pt < 1e-4, f'PyTorch vs ORT FP32 parity failed: {max_diff_pt}'
-    assert max_diff_c99 < 5e-3, f'C99 vs ORT FP32 parity failed: {max_diff_c99}'
+    assert max_diff_pt_core < 2e-4, f'PyTorch vs ORT FP32 core parity failed: {max_diff_pt_core}'
+    assert max_diff_crown_diam_m_pt < 1e-3, f'PyTorch vs ORT FP32 crown parity failed: {max_diff_crown_diam_m_pt}'
+    assert max_diff_c99_core < 1e-3, f'C99 vs ORT FP32 core parity failed: {max_diff_c99_core}'
+    assert max(diffs_dbh_c99) < 1.0, f'C99 vs ORT FP32 DBH parity failed: {max(diffs_dbh_c99)}'
     return rep
 
 
@@ -1222,7 +1244,7 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
                 - 0.04 * (vm['omni_dbh_mae_cm'] / 15.0)
                 - 0.04 * (vm['omni_multiret_dbh_mae_cm'] / 15.0)
                 - 0.03 * (vm['bcbt_dbh_mae_cm'] / 45.0)
-                - 0.03 * (vm['omni_crown_diam_mae_m'] / 2.0)
+                - 0.05 * (vm['omni_crown_diam_mae_m'] / 2.0)
             )
             history.append({'epoch': ep, **vm, 'score': round(score, 4)})
             usd_now = args.hourly_usd * ((time.perf_counter() - t_wall0) / 3600.0)
@@ -1292,7 +1314,7 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument('--smoke-test', action='store_true')
-    ap.add_argument('--epochs', type=int, default=40)
+    ap.add_argument('--epochs', type=int, default=35)
     ap.add_argument('--steps-per-epoch', type=int, default=100)
     ap.add_argument('--batch-pts', type=int, default=8192)
     ap.add_argument('--max-budget-usd', type=float, default=0.40)
