@@ -78,7 +78,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_demo = sub.add_parser('demo', help='Run the bundled offline steep-cliff scene and openable QA deliverables.')
     p_demo.add_argument('--out', default='stemtrace_demo_output', help='Output directory (default: ./stemtrace_demo_output).')
     p_demo.add_argument('--json', action='store_true', help='Print the complete run summary as JSON instead of the human summary.')
-    p_demo.add_argument('--onnx', default=None, help='Explicit SylvaOmni-v2 ONNX weights path, including the quantized Lite model.')
+    p_demo.add_argument('--onnx', default=None, help='Explicit SylvaOmni-v3 / SylvaOmni-v2 ONNX weights path, including quantized Lite models.')
     p_demo.add_argument('--device', default='cpu', choices=('cpu', 'cuda', 'auto'), help='Inference device (default: cpu).')
 
     p_tall = sub.add_parser('tallest', help='Identify the tallest verified real tree while rejecting anthropogenic fake-tree structures.')

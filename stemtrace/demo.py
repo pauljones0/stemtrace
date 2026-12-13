@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from stemtrace.pipeline import run_scan_v14
+from stemtrace.pipeline import run_scan_v15
 
 
 DEMO_SCENE_NAME = 'steep_cliff_wui_demo.npz'
@@ -236,10 +236,10 @@ def run_demo(
         regenerated = True
 
     try:
-        summary = run_scan_v14(
+        summary = run_scan_v15(
             scene,
             output,
-            model='sylva-omni-v2',
+            model='sylva-omni-v3',
             backend='onnx',
             onnx_path=onnx_path,
             device=device,
@@ -290,6 +290,14 @@ def format_demo_summary(summary: dict[str, Any], out_dir: str | Path | None = No
             f"Slope: {float(tallest['slope_deg']):.1f} deg | Lean: {float(tallest['lean_deg']):.1f} deg",
             f"Trace assessment: {str(tallest['verdict']).replace('_', ' ')}",
         ])
+        if float(tallest.get('dbh_cm') or 0.0) > 0.0:
+            d_ci = tallest.get('dbh_ci95_cm') or [0.0, 0.0]
+            lines.append(
+                f"Traits: species {tallest.get('species_class', 'unknown')} | "
+                f"DBH {float(tallest['dbh_cm']):.1f} cm [{float(d_ci[0]):.1f}, {float(d_ci[1]):.1f}] | "
+                f"Crown {float(tallest.get('crown_eq_diam_m') or 0.0):.1f} m | "
+                f"AGB {float(tallest.get('agb_kg') or 0.0):,.0f} kg"
+            )
     if rejected:
         rejected_text = '; '.join(
             f"{item.get('class_name', 'Unknown')} {float(item.get('height_m') or 0.0):.2f} m"

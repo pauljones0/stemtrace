@@ -85,7 +85,7 @@ class StemtraceDemoCliTests(unittest.TestCase):
             'demo',
             '--out', str(cls.int8_out),
             '--json',
-            '--onnx', str(ROOT / 'stemtrace' / 'weights' / 'sylva_omni_lite_v14_int8.onnx'),
+            '--onnx', str(ROOT / 'stemtrace' / 'weights' / 'sylva_omni_lite_v15_int8.onnx'),
             '--device', 'cpu',
         ], ROOT)
         if cls.int8_proc.returncode != 0:
@@ -151,9 +151,10 @@ class StemtraceDemoCliTests(unittest.TestCase):
         self.assertIn('stems_3d.ply', self.proc.stdout)
         self.assertIn('Next: stemtrace tallest', self.proc.stdout)
         self.assertIn('Synthetic demonstration only', self.proc.stdout)
+        self.assertIn('Traits:', self.proc.stdout)
 
         summary = self.summary
-        self.assertEqual(summary['mode_used'], 'sylva-omni-v2-onnx')
+        self.assertEqual(summary['mode_used'], 'sylva-omni-v3-onnx')
         self.assertEqual(summary['device'], 'cpu')
         self.assertEqual(summary['epsg'], DEMO_EPSG)
         self.assertEqual(summary['n_points'], 7673)
@@ -175,6 +176,9 @@ class StemtraceDemoCliTests(unittest.TestCase):
         rejected = summary['rejected_structures']
         self.assertEqual({s['class_name'] for s in rejected}, {'Tower', 'Building'})
         self.assertGreater(max(float(s['height_m']) for s in rejected), float(tallest['height_m']))
+        self.assertGreater(float(tallest['dbh_cm']), 0.0)
+        self.assertGreater(float(tallest['crown_eq_diam_m']), 0.0)
+        self.assertGreater(float(tallest['agb_kg']), 0.0)
 
     def test_03_demo_writes_complete_deliverables_and_valid_wgs84(self) -> None:
         expected = (
@@ -234,6 +238,8 @@ class StemtraceDemoCliTests(unittest.TestCase):
         self.assertIn('Rejected fake-tree structures', qa)
         self.assertIn('<strong>Tower</strong>', qa)
         self.assertIn('<strong>Building</strong>', qa)
+        self.assertIn('DBH', qa)
+        self.assertIn('Crown', qa)
         self.assertIn('search.addEventListener', qa)
         self.assertIn('plumb_consistent_observed plumb consistent observed', qa)
         self.assertIn('<span class="assessment-pill">plumb consistent observed</span>', qa)
@@ -379,7 +385,7 @@ class StemtraceDemoCliTests(unittest.TestCase):
         self.assertIn('stemtrace_demo_output/', (ROOT / '.gitignore').read_text(encoding='utf-8'))
 
     def test_08_json_onnx_and_device_options_run_quantized_model(self) -> None:
-        self.assertEqual(self.int8_summary['mode_used'], 'sylva-omni-v2-onnx')
+        self.assertEqual(self.int8_summary['mode_used'], 'sylva-omni-v3-onnx')
         self.assertEqual(self.int8_summary['device'], 'cpu')
         self.assertEqual(self.int8_summary['n_points'], 7673)
         self.assertEqual(self.int8_summary['n_trees'], 3)
@@ -407,7 +413,7 @@ class StemtraceDemoCliTests(unittest.TestCase):
             }
 
         with tempfile.TemporaryDirectory(prefix='stemtrace_wheel_fallback_') as tmp:
-            with patch('stemtrace.demo.demo_scene_path', side_effect=FileNotFoundError), patch('stemtrace.demo.run_scan_v14', side_effect=fake_scan):
+            with patch('stemtrace.demo.demo_scene_path', side_effect=FileNotFoundError), patch('stemtrace.demo.run_scan_v15', side_effect=fake_scan):
                 summary = run_demo(Path(tmp) / 'out')
             self.assertTrue(summary['demo_scene']['regenerated_fallback'])
             self.assertEqual(summary['input_path'], f'generated:{DEMO_SCENE_NAME}')

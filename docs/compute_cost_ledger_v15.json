@@ -1,0 +1,83 @@
+{
+  "phase": "phase_b2_v15",
+  "cap_usd": 10.5,
+  "total_usd": 10.397,
+  "remaining_usd": 0.103,
+  "v14_base_total_usd": 141.5206,
+  "cumulative_v2_plus_v3_usd": 151.9176,
+  "events": [
+    {
+      "timestamp_utc": "2026-12-13T00:20:13Z",
+      "job_id": "6b1de39083f78225c4a1e65f",
+      "job_name": "v15_b2_teacher",
+      "flavor": "a100-large",
+      "stage_status": "ERROR",
+      "active_sec": 211.1,
+      "usd": 0.1466
+    },
+    {
+      "timestamp_utc": "2026-12-13T02:08:12Z",
+      "job_id": "6b1de54883f78225c4a1e7a9",
+      "job_name": "v15_b2_teacher",
+      "flavor": "a100-large",
+      "stage_status": "COMPLETED",
+      "active_sec": 6280.5,
+      "usd": 4.3615
+    },
+    {
+      "timestamp_utc": "2026-12-13T03:43:24Z",
+      "job_id": "6b1dfeb1cc12545d65661bf1",
+      "job_name": "v15_b2_distill",
+      "flavor": "a100-large",
+      "stage_status": "COMPLETED",
+      "active_sec": 5456.1,
+      "usd": 3.7889
+    },
+    {
+      "timestamp_utc": "2026-12-13T04:28:59Z",
+      "job_id": "6b1e174583f78225c4a20396",
+      "job_name": "v15_b2_distill",
+      "flavor": "a100-large",
+      "stage_status": "COMPLETED",
+      "active_sec": 1959.6,
+      "usd": 1.3608
+    },
+    {
+      "timestamp_utc": "2026-12-13T05:06:02Z",
+      "job_id": "6b1e252283f78225c4a21cc7",
+      "job_name": "v15_b2_distill",
+      "flavor": "l40sx1",
+      "stage_status": "ERROR",
+      "active_sec": 543.8,
+      "usd": 0.2719
+    },
+    {
+      "timestamp_utc": "2026-12-13T05:16:55Z",
+      "job_id": "6b1e28a0cc12545d656640a2",
+      "job_name": "v15_b2_distill",
+      "flavor": "l40sx1",
+      "stage_status": "ERROR",
+      "active_sec": 301.8,
+      "usd": 0.1509
+    },
+    {
+      "timestamp_utc": "2026-12-13T05:24:47Z",
+      "job_id": "6b1e2af283f78225c4a22455",
+      "job_name": "v15_b2_distill",
+      "flavor": "l40sx1",
+      "stage_status": "ERROR",
+      "active_sec": 271.2,
+      "usd": 0.1356
+    },
+    {
+      "timestamp_utc": "2026-12-13T05:36:19Z",
+      "job_id": "6b1e2d4bcc12545d656643ef",
+      "job_name": "v15_b2_distill",
+      "flavor": "l40sx1",
+      "stage_status": "COMPLETED",
+      "active_sec": 361.7,
+      "usd": 0.1808
+    }
+  ],
+  "updated_at_utc": "2026-12-13T05:36:19Z"
+}

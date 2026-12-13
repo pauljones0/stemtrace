@@ -17,7 +17,7 @@ from typing import Any
 from huggingface_hub import HfApi, hf_hub_download
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-OUT_DIR = Path('/home/paul/.t3/scratch/2026-11-17-see-how-this-was-looking-291e2720/outputs/v3_planning')
+OUT_DIR = Path(os.environ.get('STEMTRACE_V3_OUT_DIR', str(REPO_ROOT / 'outputs' / 'v3_planning')))
 LEDGER_PATH = OUT_DIR / 'v3_compute_ledger.json'
 HF_REPO_ID = 'pauljones0/sylva-omni-v14-private'
 DEFAULT_IMAGE = 'pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel'

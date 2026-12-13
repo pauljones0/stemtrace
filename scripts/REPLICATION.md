@@ -67,3 +67,31 @@ python -m unittest discover -s stemtrace/tests -v
 
 ### Running Stage 1–2 on Academic H100 Slurm Clusters (e.g., Digital Research Alliance of Canada)
 Because `hf_train_panoptic_v14.py` and `modal_sylva_omni_ssl_v14.py` use standard PyTorch + pure-PyTorch `torch.eigh` / sparse 3D conv ops (no custom NVCC extensions needed beyond `torch` + `scipy` + `laspy` once pre-tokenized or streamed via `/project`), Stage 1–2 can be run directly on academic Slurm H100 clusters (`Fir`, `Nibi`, `Rorqual`, `Trillium`) by pre-staging the permissive Zenodo/USGS/IGN/OGL-BC dataset shards on login nodes before submitting compute jobs.
+
+---
+
+## 4. `v3.0.0` Incremental Stage (`SylvaOmni-v3`, `+$10.40 USD` / `$151.92 USD` Cumulative)
+
+`v3.0.0` keeps the clean-room `v14-Lite` 10-class core bit-exact (`core_sha256 = 4b563f31d82493970697f7ddccc12c67a068754881c0eb20c8268f2882a996f7`) and trains only trait estimation (`species`, `dbh`, `crown`) on public trait-labeled forestry crops (`treescan10k`, `forinst_v1`, `lautx`, `cherlet_tls`) plus isolated BCBT trait crops (`156` train / `60` val, `zero_eval_leakage_verified = true`).
+
+| Stage | Script | Hardware | Verified Spend | Output |
+|---|---|---|---:|---|
+| **5A. `v15` Teacher Training** | `scripts/hf_train_v15_teacher.py` | HF Jobs `a100-large` | `$4.36` (`$4.51` w/ initial retry) | `sylva_omni_base_v15.pt` (`186.1 MiB`; `omni_val` `0.8965` F1, `bcbt_val` `0.9023` F1) |
+| **5B. 3-View Cached Frozen-Core Distillation & INT8 QDQ** | `scripts/hf_distill_v15_lite.py` | HF Jobs `l40sx1` (final run) | `$0.18` final (`$5.89` across all distill iterations/dev runs) | `sylva_omni_lite_v15.onnx` (`32.37 MiB`), `sylva_omni_lite_v15_int8.onnx` (`9.96 MiB`, 121 `trait_head` nodes kept FP32) |
+
+Exact verified `v3.0.0` incremental spend across all Hugging Face Jobs (including dev iterations and failed parity checks): **`$10.3970 USD`**, bringing cumulative `v2.0.0 + v3.0.0` spend to **`$151.9176 USD`** (see [`docs/compute_cost_ledger_v15.json`](../docs/compute_cost_ledger_v15.json)).
+
+```bash
+export HF_V15_REPO="<your-hf-username>/sylva-omni-v14-private"
+
+# Train v15 teacher on A100 (updates docs/output ledger safely via budget guard)
+python scripts/hf_launch_v15.py --job teacher --flavor a100-large --timeout 2h --max-usd 4.60
+
+# Distill geometry-only MultiScaleTraitHeadV15 + FP32/INT8 ONNX export on L40S
+python scripts/hf_launch_v15.py --job distill --flavor l40sx1 --timeout 12m --max-usd 0.28
+
+# Verify v15 unit & e2e suites
+python -m unittest -v stemtrace.tests.test_v15_core
+python -m unittest -v stemtrace.tests.test_v15_e2e
+```
+
