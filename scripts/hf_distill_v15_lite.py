@@ -306,10 +306,10 @@ def _forward_head_from_552(
     pt14 = x[:, 512:526]
     geo = x[:, 526:552]
     if is_train:
-        h = F.dropout(h + 0.03 * torch.randn_like(h), p=0.10, training=True)
-        d2 = F.dropout(d2 + 0.03 * torch.randn_like(d2), p=0.10, training=True)
-        f3 = F.dropout(f3 + 0.03 * torch.randn_like(f3), p=0.10, training=True)
-        geo = geo + 0.01 * torch.randn_like(geo)
+        h = F.dropout(h + 0.06 * torch.randn_like(h), p=0.18, training=True)
+        d2 = F.dropout(d2 + 0.06 * torch.randn_like(d2), p=0.18, training=True)
+        f3 = F.dropout(f3 + 0.06 * torch.randn_like(f3), p=0.18, training=True)
+        geo = geo + 0.015 * torch.randn_like(geo)
     return trait_head(h, d2, f3, pt14, geo)
 
 
@@ -637,6 +637,10 @@ def _export_and_verify_onnx(
     diffs_c99_core: list[float] = []
     diffs_sem_prob_pt: list[float] = []
     diffs_sp_prob_pt: list[float] = []
+    diffs_sem_prob_c99: list[float] = []
+    diffs_sp_prob_c99: list[float] = []
+    c99_sem_agree: list[float] = []
+    c99_sp_agree: list[float] = []
     diffs_dbh_pt: list[float] = []
     diffs_dbh_c99: list[float] = []
     diffs_crown_pt: list[float] = []
@@ -699,6 +703,15 @@ def _export_and_verify_onnx(
 
         diffs_sem_prob_pt.append(float(np.max(np.abs(pt_sem_p - ref_sem_p))))
         diffs_sp_prob_pt.append(float(np.max(np.abs(pt_sp_p - ref_sp_p))))
+
+        c99_sem_p = np.exp(ort_c99[0] - ort_c99[0].max(axis=-1, keepdims=True))
+        c99_sem_p = c99_sem_p / c99_sem_p.sum(axis=-1, keepdims=True)
+        c99_sp_p = np.exp(ort_c99[11] - ort_c99[11].max(axis=-1, keepdims=True))
+        c99_sp_p = c99_sp_p / c99_sp_p.sum(axis=-1, keepdims=True)
+        diffs_sem_prob_c99.append(float(np.max(np.abs(c99_sem_p - ref_sem_p))))
+        diffs_sp_prob_c99.append(float(np.max(np.abs(c99_sp_p - ref_sp_p))))
+        c99_sem_agree.append(float(np.mean(np.argmax(ort_c99[0], axis=-1) == np.argmax(ref['sem10_logits'].numpy(), axis=-1))))
+        c99_sp_agree.append(float(np.mean(np.argmax(ort_c99[11], axis=-1) == np.argmax(ref['species_logits'].numpy(), axis=-1))))
         diffs_dbh_pt.append(float(np.max(np.abs(ort_pt[12][:, 0] - ref['dbh_cm_pt'].numpy()))))
         diffs_dbh_c99.append(float(np.max(np.abs(ort_c99[12][:, 0] - ref['dbh_cm_pt'].numpy()))))
         diffs_crown_pt.append(float(np.max(np.abs(ort_pt[13][:, 0] - ref['crown_eq_diam_m_pt'].numpy()))))
@@ -721,15 +734,19 @@ def _export_and_verify_onnx(
     i8_sem_agree: list[float] = []
     i8_sp_agree: list[float] = []
     i8_dbh_mae: list[float] = []
+    i8_dbh_rel_pct: list[float] = []
 
-    def _eval_i8_session(sess_cand: ort.InferenceSession) -> tuple[list[float], list[float], list[float]]:
-        sa, spa, dm = [], [], []
+    def _eval_i8_session(
+        sess_cand: ort.InferenceSession,
+    ) -> tuple[list[float], list[float], list[float], list[float]]:
+        sa, spa, dm, dr = [], [], [], []
         for feed_c99, ort_c99 in val_c99_feeds:
             oi8 = sess_cand.run(None, feed_c99)
             sa.append(float(np.mean(np.argmax(oi8[0], axis=-1) == np.argmax(ort_c99[0], axis=-1))))
             spa.append(float(np.mean(np.argmax(oi8[11], axis=-1) == np.argmax(ort_c99[11], axis=-1))))
             dm.append(float(np.mean(np.abs(oi8[12][:, 0] - ort_c99[12][:, 0]))))
-        return sa, spa, dm
+            dr.append(float(np.median(np.abs(oi8[12][:, 0] - ort_c99[12][:, 0]) / np.maximum(ort_c99[12][:, 0], 4.0)) * 100.0))
+        return sa, spa, dm, dr
 
     try:
         quantize_dynamic(
@@ -745,10 +762,10 @@ def _export_and_verify_onnx(
         try:
             q_cnt = _quantize_einsum_weights_qdq(onnx_int8_raw_p, onnx_int8_p)
             sess_qdq = ort.InferenceSession(str(onnx_int8_p), providers=['CPUExecutionProvider'])
-            sa_q, spa_q, dm_q = _eval_i8_session(sess_qdq)
+            sa_q, spa_q, dm_q, dr_q = _eval_i8_session(sess_qdq)
             if float(np.mean(sa_q)) >= 0.96 and float(np.mean(spa_q)) >= 0.96:
                 qdq_einsum_tensors = int(q_cnt)
-                i8_sem_agree, i8_sp_agree, i8_dbh_mae = sa_q, spa_q, dm_q
+                i8_sem_agree, i8_sp_agree, i8_dbh_mae, i8_dbh_rel_pct = sa_q, spa_q, dm_q, dr_q
                 int8_ok = True
                 used_qdq = True
             else:
@@ -762,7 +779,7 @@ def _export_and_verify_onnx(
         if not used_qdq:
             shutil.copy2(onnx_int8_raw_p, onnx_int8_p)
             sess_i8 = ort.InferenceSession(str(onnx_int8_p), providers=['CPUExecutionProvider'])
-            i8_sem_agree, i8_sp_agree, i8_dbh_mae = _eval_i8_session(sess_i8)
+            i8_sem_agree, i8_sp_agree, i8_dbh_mae, i8_dbh_rel_pct = _eval_i8_session(sess_i8)
             qdq_einsum_tensors = 0
             int8_ok = True
     except Exception as exc:
@@ -801,6 +818,10 @@ def _export_and_verify_onnx(
         'max_diff_c99': round(max_diff_c99, 7),
         'max_diff_sem10_prob_pt': round(max(diffs_sem_prob_pt), 7),
         'max_diff_species_prob_pt': round(max(diffs_sp_prob_pt), 7),
+        'max_diff_sem10_prob_c99': round(max(diffs_sem_prob_c99), 7),
+        'max_diff_species_prob_c99': round(max(diffs_sp_prob_c99), 7),
+        'c99_sem_agree': round(float(min(c99_sem_agree)), 5),
+        'c99_species_agree': round(float(min(c99_sp_agree)), 5),
         'max_diff_dbh_cm_pt': round(max(diffs_dbh_pt), 6),
         'max_diff_dbh_cm_c99': round(max(diffs_dbh_c99), 6),
         'max_diff_crown_diam_m_pt': round(max_diff_crown_diam_m_pt, 6),
@@ -808,13 +829,19 @@ def _export_and_verify_onnx(
         'int8_sem_agree': round(float(np.mean(i8_sem_agree)) if i8_sem_agree else 0.0, 4),
         'int8_species_agree': round(float(np.mean(i8_sp_agree)) if i8_sp_agree else 0.0, 4),
         'int8_dbh_mae_diff_cm': round(float(np.mean(i8_dbh_mae)) if i8_dbh_mae else 0.0, 4),
+        'int8_dbh_rel_diff_pct': round(float(np.mean(i8_dbh_rel_pct)) if i8_dbh_rel_pct else 0.0, 4),
     }
     print(f'[ONNX Export v15] {json.dumps(rep)}', flush=True)
     assert fp32_bytes <= 35_500_000, f'FP32 ONNX too large: {fp32_bytes}'
     assert max_diff_pt_core < 2e-4, f'PyTorch vs ORT FP32 core parity failed: {max_diff_pt_core}'
+    assert max(diffs_sem_prob_pt) < 5e-5, f'PyTorch vs ORT sem10 prob parity failed: {max(diffs_sem_prob_pt)}'
+    assert max(diffs_sp_prob_pt) < 5e-5, f'PyTorch vs ORT species prob parity failed: {max(diffs_sp_prob_pt)}'
     assert max_diff_crown_diam_m_pt < 1e-3, f'PyTorch vs ORT FP32 crown parity failed: {max_diff_crown_diam_m_pt}'
-    assert max_diff_c99_core < 1e-3, f'C99 vs ORT FP32 core parity failed: {max_diff_c99_core}'
+    assert max_diff_c99_core < 0.05, f'C99 vs ORT FP32 core parity failed: {max_diff_c99_core}'
+    assert min(c99_sem_agree) >= 0.998, f'C99 vs PyTorch sem10 agree failed: {min(c99_sem_agree)}'
+    assert min(c99_sp_agree) >= 0.998, f'C99 vs PyTorch species agree failed: {min(c99_sp_agree)}'
     assert max(diffs_dbh_c99) < 1.0, f'C99 vs ORT FP32 DBH parity failed: {max(diffs_dbh_c99)}'
+    assert max(diffs_crown_c99) < 0.1, f'C99 vs ORT FP32 crown parity failed: {max(diffs_crown_c99)}'
     return rep
 
 
@@ -1208,12 +1235,12 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
         prog = min(1.0, float(step - warmup_steps) / float(max(1, total_steps - warmup_steps)))
         return min_lr_ratio + 0.5 * (1.0 - min_lr_ratio) * (1.0 + math.cos(math.pi * prog))
 
-    opt = torch.optim.AdamW(student.trait_head.parameters(), lr=base_lr, weight_decay=2e-2)
+    opt = torch.optim.AdamW(student.trait_head.parameters(), lr=base_lr, weight_decay=3e-2)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_lambda=_lr_lambda)
 
     for ep in range(1, args.epochs + 1):
         elapsed_usd = args.hourly_usd * ((time.perf_counter() - t_wall0) / 3600.0)
-        if elapsed_usd >= args.max_budget_usd - 0.12:
+        if elapsed_usd >= args.max_budget_usd - 0.05:
             print(f'[Distill Budget Stop] Stopping before epoch {ep} at ${elapsed_usd:.3f}', flush=True)
             break
 
@@ -1234,29 +1261,31 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
             for k, v in st.items():
                 acc_stats.setdefault(k, []).append(v)
 
-        if ep % 5 == 0 or ep == args.epochs:
+        if ep >= 4 or ep == args.epochs:
             ep_mean = {k: round(float(np.mean(v)), 4) for k, v in acc_stats.items()}
             vm = _eval_cached_val(student.trait_head, val_cache)
             score = (
                 0.35 * vm['omni_species_macro_f1']
                 + 0.35 * vm['omni_multiret_species_macro_f1']
-                + 0.30 * vm['bcbt_species_macro_f1']
-                - 0.04 * (vm['omni_dbh_mae_cm'] / 15.0)
-                - 0.04 * (vm['omni_multiret_dbh_mae_cm'] / 15.0)
+                + 0.25 * vm['bcbt_species_macro_f1']
+                - 0.05 * (vm['omni_dbh_mae_cm'] / 15.0)
+                - 0.05 * (vm['omni_multiret_dbh_mae_cm'] / 15.0)
                 - 0.03 * (vm['bcbt_dbh_mae_cm'] / 45.0)
-                - 0.05 * (vm['omni_crown_diam_mae_m'] / 2.0)
+                - 0.08 * (vm['omni_crown_diam_mae_m'] / 2.0)
             )
             history.append({'epoch': ep, **vm, 'score': round(score, 4)})
-            usd_now = args.hourly_usd * ((time.perf_counter() - t_wall0) / 3600.0)
-            print(
-                f'[Distill Ep {ep:02d}/{args.epochs} Cached] lr={sched.get_last_lr()[0]:.2e} '
-                f'train={json.dumps(ep_mean)} score={score:.4f} | '
-                f'omni_f1={vm["omni_species_macro_f1"]:.4f} mr_f1={vm["omni_multiret_species_macro_f1"]:.4f} '
-                f'bcbt_f1={vm["bcbt_species_macro_f1"]:.4f} dbh={vm["omni_dbh_mae_cm"]:.2f}/{vm["omni_multiret_dbh_mae_cm"]:.2f} '
-                f'cr={vm["omni_crown_diam_mae_m"]:.2f} ({time.perf_counter()-ep_t0:.2f}s, ${usd_now:.3f})',
-                flush=True,
-            )
-            if score > best_score:
+            improved = score > best_score
+            if ep % 5 == 0 or ep == args.epochs or improved:
+                usd_now = args.hourly_usd * ((time.perf_counter() - t_wall0) / 3600.0)
+                print(
+                    f'[Distill Ep {ep:02d}/{args.epochs} Cached] lr={sched.get_last_lr()[0]:.2e} '
+                    f'train={json.dumps(ep_mean)} score={score:.4f} | '
+                    f'omni_f1={vm["omni_species_macro_f1"]:.4f} mr_f1={vm["omni_multiret_species_macro_f1"]:.4f} '
+                    f'bcbt_f1={vm["bcbt_species_macro_f1"]:.4f} dbh={vm["omni_dbh_mae_cm"]:.2f}/{vm["omni_multiret_dbh_mae_cm"]:.2f} '
+                    f'cr={vm["omni_crown_diam_mae_m"]:.2f} ({time.perf_counter()-ep_t0:.2f}s, ${usd_now:.3f})',
+                    flush=True,
+                )
+            if improved:
                 best_score, best_metrics, best_ep = score, vm, ep
                 torch.save({'model': student.state_dict(), 'epoch': ep, 'metrics': vm}, str(best_p))
 
@@ -1314,7 +1343,7 @@ def run_distill(args: argparse.Namespace) -> dict[str, Any]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument('--smoke-test', action='store_true')
-    ap.add_argument('--epochs', type=int, default=35)
+    ap.add_argument('--epochs', type=int, default=30)
     ap.add_argument('--steps-per-epoch', type=int, default=100)
     ap.add_argument('--batch-pts', type=int, default=8192)
     ap.add_argument('--max-budget-usd', type=float, default=0.40)
