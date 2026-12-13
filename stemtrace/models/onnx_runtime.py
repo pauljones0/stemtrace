@@ -1056,12 +1056,15 @@ class SylvaOmniLiteV14OnnxRunner:
     """Zero-PyTorch C99+ONNX Runtime inference wrapper for `SylvaOmniLiteV14` (10 classes + v0=0.05m)."""
 
     def __init__(self, onnx_path: str | Path | None = None, providers: list[str] | None = None):
-        import os
-        import onnxruntime as ort
-
         p = Path(onnx_path) if onnx_path is not None else default_lite_v14_onnx_path()
         if not p.exists():
             raise FileNotFoundError(f'SylvaOmniLiteV14 ONNX model not found: {p}')
+        self._init_onnx_session(p, providers)
+
+    def _init_onnx_session(self, p: Path, providers: list[str] | None = None) -> None:
+        import os
+        import onnxruntime as ort
+
         self.onnx_path = p
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -1070,12 +1073,13 @@ class SylvaOmniLiteV14OnnxRunner:
         opts.inter_op_num_threads = 1
         req = providers or ['CPUExecutionProvider']
         self.session = ort.InferenceSession(str(p), sess_options=opts, providers=req)
+        self.output_names = [o.name for o in self.session.get_outputs()]
 
     @property
     def available(self) -> bool:
         return self.session is not None
 
-    def predict_crop(
+    def _predict_crop_common(
         self,
         pts_xyz: np.ndarray,
         phys: np.ndarray,
@@ -1086,7 +1090,8 @@ class SylvaOmniLiteV14OnnxRunner:
         v0: float = 0.05,
         tta_folds: int = 1,
         use_c99: bool = True,
-    ) -> dict[str, np.ndarray]:
+        collect_v3_traits: bool = False,
+    ) -> dict[str, Any]:
         pts_in = np.asarray(pts_xyz, dtype=np.float32)[:, :3]
         ap_in = (
             np.asarray(apex_xyz, dtype=np.float32).reshape(3)
@@ -1098,6 +1103,7 @@ class SylvaOmniLiteV14OnnxRunner:
 
         sems10, insts, seeds, cens, embs = [], [], [], [], []
         stems, sig_s, bases, sig_b, apxs, sig_a = [], [], [], [], [], []
+        sp_folds, dbh_cm_folds, dbh_sig_folds, cr_diam_folds, cr_area_folds = [], [], [], [], []
         for k_t in range(folds):
             ang = (k_t % 4) * (math.pi / 2.0)
             flip = (k_t // 4) == 1
@@ -1145,6 +1151,16 @@ class SylvaOmniLiteV14OnnxRunner:
             apxs.append(ap_w)
             sig_a.append(out[10].astype(np.float32))
 
+            if collect_v3_traits:
+                out_by_name = dict(zip(self.output_names, out))
+                sp_folds.append(_softmax_np(out_by_name['species_logits'], axis=-1).astype(np.float32))
+                dbh_arr = np.asarray(out_by_name['dbh_pred'], dtype=np.float32)
+                dbh_cm_folds.append(dbh_arr[:, 0])
+                dbh_sig_folds.append(dbh_arr[:, 1])
+                cr_arr = np.asarray(out_by_name['crown_pred'], dtype=np.float32)
+                cr_diam_folds.append(cr_arr[:, 0])
+                cr_area_folds.append(np.square(np.maximum(cr_arr[:, 1], 0.0)).astype(np.float32))
+
         sem10_st = np.stack(sems10, axis=0)
         sem9_st = np.concatenate((sem10_st[:, :, :8], (sem10_st[:, :, 8] + sem10_st[:, :, 9])[:, :, None]), axis=-1)
         inst_st = np.stack(insts, axis=0)
@@ -1156,7 +1172,7 @@ class SylvaOmniLiteV14OnnxRunner:
         emb_m = np.mean(embs, axis=0).astype(np.float32)
         emb_m = (emb_m / np.maximum(np.linalg.norm(emb_m, axis=1, keepdims=True), 1e-6)).astype(np.float32)
 
-        return {
+        res: dict[str, Any] = {
             'sem10_probs': sem10_st.mean(axis=0).astype(np.float32),
             'sem9_probs': sem9_st.mean(axis=0).astype(np.float32),
             'sem9_epistemic_std': sem9_ep,
@@ -1177,4 +1193,105 @@ class SylvaOmniLiteV14OnnxRunner:
             'apex_xyz': ap_stack.mean(axis=0).astype(np.float32),
             'sigma_apex': np.mean(sig_a, axis=0).astype(np.float32),
         }
+        if collect_v3_traits:
+            res.update({
+                'has_v3_traits': True,
+                'species_probs': np.mean(sp_folds, axis=0).astype(np.float32),
+                'dbh_cm_pt': np.mean(dbh_cm_folds, axis=0).astype(np.float32),
+                'dbh_sigma_cm_pt': np.mean(dbh_sig_folds, axis=0).astype(np.float32),
+                'crown_eq_diam_m_pt': np.mean(cr_diam_folds, axis=0).astype(np.float32),
+                'crown_area_m2_pt': np.mean(cr_area_folds, axis=0).astype(np.float32),
+            })
+        return res
+
+    def predict_crop(
+        self,
+        pts_xyz: np.ndarray,
+        phys: np.ndarray,
+        flags: np.ndarray,
+        apex_xyz: np.ndarray | None = None,
+        has_prompt: float = 1.0,
+        *,
+        v0: float = 0.05,
+        tta_folds: int = 1,
+        use_c99: bool = True,
+    ) -> dict[str, np.ndarray]:
+        return self._predict_crop_common(
+            pts_xyz,
+            phys,
+            flags,
+            apex_xyz=apex_xyz,
+            has_prompt=has_prompt,
+            v0=v0,
+            tta_folds=tta_folds,
+            use_c99=use_c99,
+            collect_v3_traits=False,
+        )
+
+
+def default_lite_v15_onnx_path() -> Path:
+    return Path(__file__).resolve().parents[1] / 'weights' / 'sylva_omni_lite_v15.onnx'
+
+
+def default_lite_v15_int8_onnx_path() -> Path:
+    return Path(__file__).resolve().parents[1] / 'weights' / 'sylva_omni_lite_v15_int8.onnx'
+
+
+class SylvaOmniLiteV15OnnxRunner(SylvaOmniLiteV14OnnxRunner):
+    """Zero-PyTorch C99+ONNX Runtime inference wrapper for ``SylvaOmniLiteV15``.
+
+    Loads ``sylva_omni_lite_v15.onnx`` when available, or gracefully falls back
+    to ``sylva_omni_lite_v14.onnx`` (reporting ``has_v3_traits=False``).
+    """
+
+    def __init__(
+        self,
+        onnx_path: str | Path | None = None,
+        providers: list[str] | None = None,
+        *,
+        fallback_to_v14: bool = True,
+    ):
+        if onnx_path is not None:
+            p = Path(onnx_path)
+            if not p.exists():
+                raise FileNotFoundError(f'SylvaOmniLiteV15 ONNX model not found: {p}')
+        else:
+            p_v15 = default_lite_v15_onnx_path()
+            if p_v15.exists():
+                p = p_v15
+            elif fallback_to_v14 and default_lite_v14_onnx_path().exists():
+                p = default_lite_v14_onnx_path()
+            else:
+                raise FileNotFoundError(f'SylvaOmniLiteV15 ONNX model not found: {p_v15}')
+        self._init_onnx_session(p, providers)
+        self.has_v3_traits = all(
+            k in self.output_names for k in ('species_logits', 'dbh_pred', 'crown_pred')
+        )
+
+    def predict_crop(
+        self,
+        pts_xyz: np.ndarray,
+        phys: np.ndarray,
+        flags: np.ndarray,
+        apex_xyz: np.ndarray | None = None,
+        has_prompt: float = 1.0,
+        *,
+        v0: float = 0.05,
+        tta_folds: int = 1,
+        use_c99: bool = True,
+    ) -> dict[str, Any]:
+        res = self._predict_crop_common(
+            pts_xyz,
+            phys,
+            flags,
+            apex_xyz=apex_xyz,
+            has_prompt=has_prompt,
+            v0=v0,
+            tta_folds=tta_folds,
+            use_c99=use_c99,
+            collect_v3_traits=self.has_v3_traits,
+        )
+        if not self.has_v3_traits:
+            res['has_v3_traits'] = False
+        return res
 
