@@ -21,7 +21,7 @@ OUT_DIR = Path('/home/paul/.t3/scratch/2026-11-17-see-how-this-was-looking-291e2
 LEDGER_PATH = OUT_DIR / 'v3_compute_ledger.json'
 HF_REPO_ID = 'pauljones0/sylva-omni-v14-private'
 DEFAULT_IMAGE = 'pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel'
-PHASE_B2_CAP_USD = 10.00
+PHASE_B2_CAP_USD = 10.50
 
 HF_FLAVOR_HOURLY_USD: dict[str, float] = {
     'a100-large': 2.50,
@@ -64,7 +64,16 @@ def validate_flavor(flavor: str) -> None:
 def _init_or_load_ledger() -> dict[str, Any]:
     LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
     if LEDGER_PATH.exists():
-        return json.loads(LEDGER_PATH.read_text(encoding='utf-8'))
+        data = json.loads(LEDGER_PATH.read_text(encoding='utf-8'))
+        tot = round(float(data.get('total_usd', 0.0)), 4)
+        rem = round(PHASE_B2_CAP_USD - tot, 4)
+        if abs(float(data.get('cap_usd', 0.0)) - PHASE_B2_CAP_USD) > 1e-6 or abs(float(data.get('remaining_usd', -1.0)) - rem) > 1e-6:
+            data['cap_usd'] = PHASE_B2_CAP_USD
+            data['remaining_usd'] = rem
+            tmp = LEDGER_PATH.with_suffix('.json.tmp')
+            tmp.write_text(json.dumps(data, indent=2), encoding='utf-8')
+            os.replace(tmp, LEDGER_PATH)
+        return data
     data = {
         'phase': 'phase_b2_v15',
         'cap_usd': PHASE_B2_CAP_USD,
@@ -81,7 +90,7 @@ def _init_or_load_ledger() -> dict[str, Any]:
 
 def _assert_budget_available(est_max_usd: float) -> float:
     data = _init_or_load_ledger()
-    rem = float(data.get('remaining_usd', PHASE_B2_CAP_USD - float(data.get('total_usd', 0.0))))
+    rem = round(PHASE_B2_CAP_USD - float(data.get('total_usd', 0.0)), 4)
     if est_max_usd > rem + 1e-6:
         raise RuntimeError(
             f'BUDGET GUARD BLOCKED: requested est=${est_max_usd:.2f} > remaining=${rem:.2f} '
@@ -110,6 +119,7 @@ def _record_cost_event(*, job_id: str, job_name: str, flavor: str, stage_status:
             }
             data.setdefault('events', []).append(ev)
             tot = round(sum(float(x['usd']) for x in data['events']), 4)
+            data['cap_usd'] = PHASE_B2_CAP_USD
             data['total_usd'] = tot
             data['remaining_usd'] = round(PHASE_B2_CAP_USD - tot, 4)
             data['updated_at_utc'] = ev['timestamp_utc']
